@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Сбор счётчиков</title>
-<meta name="theme-color" content="#111019">
+<meta name="theme-color" content="#141b24">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -259,35 +259,37 @@ body.lock-leaving #lock{opacity:0;transform:scale(1.025);pointer-events:none}
 </style>
 <style id="workspaceStyles">
 body.unlocked {
-  --bg: #171521;
-  --card: #211e2d;
-  --ink: #f4f0ff;
-  --muted: #beb5d1;
-  --line: #c9b7fa2e;
-  --chip: #a498c51c;
-  --acc: #cbb3ff;
-  --acc-ink: #201136;
-  --ok: #288960;
-  --warn: #f0c380;
-  --bad: #a83050;
+  --bg: #151f2b;
+  --card: #1c2836;
+  --ink: #edf3f8;
+  --muted: #b7c5d4;
+  --line: #42556a;
+  --chip: #2a3b4d;
+  --acc: #a5c9e6;
+  --acc-ink: #132537;
+  --ok: #56af88;
+  --warn: #f5d293;
+  --bad: #cb7182;
+  --focus: #a9cce8;
+  --active: linear-gradient(145deg, #355c7c, #284663 82%);
   min-height: 100vh;
   padding-bottom: calc(100px + env(safe-area-inset-bottom));
   color-scheme: dark;
-  background: #111019;
+  background: #141b24;
 }
 body.unlocked::before {
   content: "";
   position: fixed;
   inset: 0;
   pointer-events: none;
-  background: radial-gradient(ellipse at 84% 1%, #6741ac42, transparent 52%),
-    radial-gradient(ellipse at 0 88%, #35316e49, transparent 46%),
-    linear-gradient(145deg, #191427, #101018 58%, #13111c);
+  background: radial-gradient(ellipse at 84% 1%, #334a6040, transparent 52%),
+    radial-gradient(ellipse at 0 88%, #24374d40, transparent 46%),
+    linear-gradient(145deg, #18222e, #141b24 58%, #17202c);
 }
 body.unlocked > header {
   padding: max(11px, env(safe-area-inset-top)) 0 11px;
   color: var(--ink);
-  background: #171321eb;
+  background: #1a2633f0;
   border-bottom: 1px solid var(--line);
   -webkit-backdrop-filter: blur(18px);
   backdrop-filter: blur(18px);
@@ -305,8 +307,8 @@ body.unlocked > header {
   width: 44px;
   height: 44px;
   border-radius: 13px;
-  border: 1px solid #cbb3ff63;
-  box-shadow: 0 0 20px #ad83ff26;
+  border: 1px solid #66829c;
+  box-shadow: 0 3px 10px #060e1840;
 }
 .workspace-header h1 {font-size: 18px; letter-spacing: -.025em}
 .workspace-header .sub {color: var(--muted); opacity: 1; overflow-wrap: anywhere}
@@ -316,76 +318,81 @@ body.unlocked .card {
   border-radius: 20px;
   padding: 16px;
   margin-bottom: 12px;
-  background: linear-gradient(138deg, #302840ed, #201c2ce8 70%);
-  box-shadow: inset 0 1px 0 #ffffff10, 0 12px 30px #0a071526;
+  background: linear-gradient(138deg, #263545, var(--card) 70%);
+  box-shadow: inset 0 1px 0 #ffffff0b, 0 12px 30px #060e1826;
 }
 .card-title {margin: 0 0 10px; font-size: 17px; font-weight: 650; letter-spacing: -.015em}
 body.unlocked :is(main, dialog) :is(input, select, textarea) {
-  background: #171421;
+  background: var(--bg);
+  border-color: #637890;
   border-radius: 11px;
-  box-shadow: inset 0 1px 3px #08071146;
+  box-shadow: inset 0 1px 3px #060e1846;
 }
-body.unlocked :is(main, dialog) :is(input, textarea)::placeholder {color: #a99dbd}
+body.unlocked :is(main, dialog) :is(input, textarea)::placeholder {color: #9aabbd}
 body.unlocked :is(main, dialog) :is(input, textarea, select):focus {
-  outline: 2px solid #c5a9ff;
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
 body.unlocked :is(main, dialog, nav) button:focus-visible {
-  outline: 2px solid #dbc8ff;
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 body.unlocked :is(main, dialog) button {border: 1px solid var(--line); border-radius: 12px}
 body.unlocked :is(main, dialog) button.pri {
-  background: linear-gradient(110deg, #ddcbff, #b893fa);
-  border-color: #e3d3ff73;
-  box-shadow: 0 5px 18px #a36eff30;
+  background: linear-gradient(110deg, var(--acc), #8cb5d8);
+  border-color: #b5d4ef;
+  box-shadow: 0 4px 12px #060e1838;
 }
 body.unlocked main button.ok {
-  background: #153e30;
-  color: #b4f5d5;
-  border-color: #70dfa65e;
+  background: #204437;
+  color: #bde8d5;
+  border-color: #538977;
 }
-body.unlocked :is(main, dialog) button.bad {background: #562639; color: #ffdae5; border-color: #f77da355}
+body.unlocked :is(main, dialog) button.bad {background: #502c38; color: #ffd5df; border-color: #9b6576}
+body.unlocked .msg.ok {background: #204437; color: #bde8d5}
+body.unlocked .msg.warn {background: #483b25; color: var(--warn)}
+body.unlocked .msg.bad {background: #502c38; color: #ffd5df}
 body.unlocked .seg {
   padding: 4px;
   gap: 3px;
   border: 1px solid var(--line);
   border-radius: 15px;
-  background: #15121f;
+  background: var(--bg);
 }
 body.unlocked .seg button {min-width: 0; border: 0; padding: 8px 4px; font-size: 14px; background: transparent; color: var(--muted)}
 body.unlocked .seg button.on {
-  color: #f6eeff;
-  background: linear-gradient(145deg, #7650a8, #4b336d);
-  box-shadow: inset 0 0 0 1px #caa3ff63, 0 2px 12px #b28aff25;
+  color: #fff;
+  background: var(--active);
+  box-shadow: inset 0 0 0 1px #83abcc80, 0 2px 8px #060e1840;
 }
 .field-steppers {display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 5px}
 body.unlocked .field-steppers button {padding: 0; font-size: 21px}
 .place-fields {display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, .8fr); gap: 8px; margin-top: 12px}
 .place-fields label {margin-top: 0}
 #inMeterTypeBox {margin-top: 12px}
-body.unlocked .stat {background: #191624; border: 1px solid var(--line); border-radius: 13px}
-body.unlocked .stat b {color: #e4d5ff}
+body.unlocked .stat {background: var(--bg); border: 1px solid var(--line); border-radius: 13px}
+body.unlocked .stat b {color: var(--ink)}
 body.unlocked table.list {table-layout: fixed}
 body.unlocked table.list :is(th, td) {overflow-wrap: anywhere; padding: 10px 6px}
-body.unlocked table.list th {position: static; background: #1a1724}
-body.unlocked table.list tr.dup td.n {color: #ffb1c7}
+body.unlocked table.list th {position: static; background: var(--bg)}
+body.unlocked table.list tr.dup td.n {color: #ffd5df}
 body.unlocked #recentTbl td {font-size: 13px}
-body.unlocked dialog {border: 1px solid #c6a9ff61; border-radius: 20px; background: #251f34; box-shadow: 0 18px 65px #090613ad}
-body.unlocked dialog::backdrop {background: #0e0a19ba}
-body.unlocked #scan .res {background: #221b31; color: #f4ecff}
-body.unlocked #scanResSrc {color: #dccfea !important}
+body.unlocked dialog {border: 1px solid #637890; border-radius: 20px; background: #243344; box-shadow: 0 18px 65px #060e18ad}
+body.unlocked dialog::backdrop {background: #0a111aba}
+body.unlocked #scan .res {background: var(--card); color: var(--ink)}
+body.unlocked #scanResSrc {color: var(--muted) !important}
 body.unlocked .toast {
   left: 50%; right: auto;
   width: min(480px, calc(100% - 28px));
   bottom: calc(94px + env(safe-area-inset-bottom));
   transform: translate(-50%, 10px);
-  background: #282037;
-  border: 1px solid #c9adff52;
+  background: #263545;
+  border: 1px solid #637890;
   border-radius: 15px;
-  box-shadow: 0 8px 32px #09061466;
+  box-shadow: 0 8px 32px #060e1866;
 }
 body.unlocked .toast.on {transform: translate(-50%, 0)}
+body.unlocked .toast button {background: var(--acc); color: var(--acc-ink)}
 nav.tabs {
   --tab-position: 0%;
   position: fixed;
@@ -397,12 +404,12 @@ nav.tabs {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   padding: 5px;
   isolation: isolate;
-  border: 1px solid #d8c5ff4d;
+  border: 1px solid #637890;
   border-radius: 999px;
-  background: linear-gradient(155deg, #382b4ef5, #211b31ef);
+  background: linear-gradient(155deg, #27384aea, #1b2838f2);
   -webkit-backdrop-filter: blur(20px);
   backdrop-filter: blur(20px);
-  box-shadow: inset 0 1px 0 #fff2, 0 12px 32px #090511b3;
+  box-shadow: inset 0 1px 0 #ffffff13, 0 12px 32px #060e18a1;
 }
 nav.tabs[data-active="list"] {--tab-position: 100%}
 nav.tabs[data-active="file"] {--tab-position: 200%}
@@ -415,15 +422,15 @@ nav.tabs::before {
   transform: translateX(var(--tab-position));
   transition: transform .3s cubic-bezier(.25,.85,.32,1);
   border-radius: 999px;
-  border: 1px solid #e1c9ff80;
-  background: linear-gradient(145deg, #8764b7, #563981 82%);
-  box-shadow: inset 0 1px 0 #e9d4ff52, 0 0 16px #c99fff45;
+  border: 1px solid #83abcc80;
+  background: var(--active);
+  box-shadow: inset 0 1px 0 #ffffff22, 0 3px 12px #82acd125;
   pointer-events: none;
 }
 nav.tabs button {position: relative; min-height: 51px; padding: 8px 6px; border-radius: 999px; flex-direction: row; gap: 7px; color: var(--muted)}
 nav.tabs button svg {width: 18px; height: 18px; flex: none}
 nav.tabs button.on {color: #fff; font-weight: 700}
-@media (hover: hover) {nav.tabs button:hover {color: #fff; background: #e4d4ff16}}
+@media (hover: hover) {nav.tabs button:hover {color: #fff; background: #abc9e215}}
 @media (min-width: 760px) {
   #v-input.on {display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; align-items: start}
   #v-input .card {margin-bottom: 0}
