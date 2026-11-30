@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Сбор счётчиков</title>
-<meta name="theme-color" content="#1f4e79">
+<meta name="theme-color" content="#111019">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
@@ -257,6 +257,190 @@ body.lock-leaving #lock{opacity:0;transform:scale(1.025);pointer-events:none}
 }
 
 </style>
+<style id="workspaceStyles">
+body.unlocked {
+  --bg: #171521;
+  --card: #211e2d;
+  --ink: #f4f0ff;
+  --muted: #beb5d1;
+  --line: #c9b7fa2e;
+  --chip: #a498c51c;
+  --acc: #cbb3ff;
+  --acc-ink: #201136;
+  --ok: #288960;
+  --warn: #f0c380;
+  --bad: #a83050;
+  min-height: 100vh;
+  padding-bottom: calc(100px + env(safe-area-inset-bottom));
+  color-scheme: dark;
+  background: #111019;
+}
+body.unlocked::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 84% 1%, #6741ac42, transparent 52%),
+    radial-gradient(ellipse at 0 88%, #35316e49, transparent 46%),
+    linear-gradient(145deg, #191427, #101018 58%, #13111c);
+}
+body.unlocked > header {
+  padding: max(11px, env(safe-area-inset-top)) 0 11px;
+  color: var(--ink);
+  background: #171321eb;
+  border-bottom: 1px solid var(--line);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+}
+.workspace-header {
+  max-width: 960px;
+  margin: auto;
+  padding: 0 18px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.workspace-header img {
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  border: 1px solid #cbb3ff63;
+  box-shadow: 0 0 20px #ad83ff26;
+}
+.workspace-header h1 {font-size: 18px; letter-spacing: -.025em}
+.workspace-header .sub {color: var(--muted); opacity: 1; overflow-wrap: anywhere}
+body.unlocked > main {position: relative; max-width: 960px; padding: 16px 18px 0}
+.view-heading {margin: 0 0 12px; font-size: clamp(24px, 4vw, 32px); line-height: 1.1; letter-spacing: -.035em}
+body.unlocked .card {
+  border-radius: 20px;
+  padding: 16px;
+  margin-bottom: 12px;
+  background: linear-gradient(138deg, #302840ed, #201c2ce8 70%);
+  box-shadow: inset 0 1px 0 #ffffff10, 0 12px 30px #0a071526;
+}
+.card-title {margin: 0 0 10px; font-size: 17px; font-weight: 650; letter-spacing: -.015em}
+body.unlocked :is(main, dialog) :is(input, select, textarea) {
+  background: #171421;
+  border-radius: 11px;
+  box-shadow: inset 0 1px 3px #08071146;
+}
+body.unlocked :is(main, dialog) :is(input, textarea)::placeholder {color: #a99dbd}
+body.unlocked :is(main, dialog) :is(input, textarea, select):focus {
+  outline: 2px solid #c5a9ff;
+  outline-offset: 1px;
+}
+body.unlocked :is(main, dialog, nav) button:focus-visible {
+  outline: 2px solid #dbc8ff;
+  outline-offset: 2px;
+}
+body.unlocked :is(main, dialog) button {border: 1px solid var(--line); border-radius: 12px}
+body.unlocked :is(main, dialog) button.pri {
+  background: linear-gradient(110deg, #ddcbff, #b893fa);
+  border-color: #e3d3ff73;
+  box-shadow: 0 5px 18px #a36eff30;
+}
+body.unlocked main button.ok {
+  background: #153e30;
+  color: #b4f5d5;
+  border-color: #70dfa65e;
+}
+body.unlocked :is(main, dialog) button.bad {background: #562639; color: #ffdae5; border-color: #f77da355}
+body.unlocked .seg {
+  padding: 4px;
+  gap: 3px;
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: #15121f;
+}
+body.unlocked .seg button {min-width: 0; border: 0; padding: 8px 4px; font-size: 14px; background: transparent; color: var(--muted)}
+body.unlocked .seg button.on {
+  color: #f6eeff;
+  background: linear-gradient(145deg, #7650a8, #4b336d);
+  box-shadow: inset 0 0 0 1px #caa3ff63, 0 2px 12px #b28aff25;
+}
+.field-steppers {display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 5px}
+body.unlocked .field-steppers button {padding: 0; font-size: 21px}
+.place-fields {display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, .8fr); gap: 8px; margin-top: 12px}
+.place-fields label {margin-top: 0}
+#inMeterTypeBox {margin-top: 12px}
+body.unlocked .stat {background: #191624; border: 1px solid var(--line); border-radius: 13px}
+body.unlocked .stat b {color: #e4d5ff}
+body.unlocked table.list {table-layout: fixed}
+body.unlocked table.list :is(th, td) {overflow-wrap: anywhere; padding: 10px 6px}
+body.unlocked table.list th {position: static; background: #1a1724}
+body.unlocked table.list tr.dup td.n {color: #ffb1c7}
+body.unlocked #recentTbl td {font-size: 13px}
+body.unlocked dialog {border: 1px solid #c6a9ff61; border-radius: 20px; background: #251f34; box-shadow: 0 18px 65px #090613ad}
+body.unlocked dialog::backdrop {background: #0e0a19ba}
+body.unlocked #scan .res {background: #221b31; color: #f4ecff}
+body.unlocked #scanResSrc {color: #dccfea !important}
+body.unlocked .toast {
+  left: 50%; right: auto;
+  width: min(480px, calc(100% - 28px));
+  bottom: calc(94px + env(safe-area-inset-bottom));
+  transform: translate(-50%, 10px);
+  background: #282037;
+  border: 1px solid #c9adff52;
+  border-radius: 15px;
+  box-shadow: 0 8px 32px #09061466;
+}
+body.unlocked .toast.on {transform: translate(-50%, 0)}
+nav.tabs {
+  --tab-position: 0%;
+  position: fixed;
+  left: 50%; right: auto;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: min(436px, calc(100% - 24px));
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 5px;
+  isolation: isolate;
+  border: 1px solid #d8c5ff4d;
+  border-radius: 999px;
+  background: linear-gradient(155deg, #382b4ef5, #211b31ef);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  box-shadow: inset 0 1px 0 #fff2, 0 12px 32px #090511b3;
+}
+nav.tabs[data-active="list"] {--tab-position: 100%}
+nav.tabs[data-active="file"] {--tab-position: 200%}
+nav.tabs::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: 5px; bottom: 5px; left: 5px;
+  width: calc((100% - 10px) / 3);
+  transform: translateX(var(--tab-position));
+  transition: transform .3s cubic-bezier(.25,.85,.32,1);
+  border-radius: 999px;
+  border: 1px solid #e1c9ff80;
+  background: linear-gradient(145deg, #8764b7, #563981 82%);
+  box-shadow: inset 0 1px 0 #e9d4ff52, 0 0 16px #c99fff45;
+  pointer-events: none;
+}
+nav.tabs button {position: relative; min-height: 51px; padding: 8px 6px; border-radius: 999px; flex-direction: row; gap: 7px; color: var(--muted)}
+nav.tabs button svg {width: 18px; height: 18px; flex: none}
+nav.tabs button.on {color: #fff; font-weight: 700}
+@media (hover: hover) {nav.tabs button:hover {color: #fff; background: #e4d4ff16}}
+@media (min-width: 760px) {
+  #v-input.on {display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; align-items: start}
+  #v-input .card {margin-bottom: 0}
+  #v-input :is(.view-heading, .recent-card) {grid-column: 1 / -1}
+  #v-input .view-heading {margin-bottom: 0}
+}
+@media (max-width: 420px) {
+  .workspace-header, body.unlocked > main {padding-left: 12px; padding-right: 12px}
+  body.unlocked .card {padding: 13px}
+  .place-fields {grid-template-columns: minmax(0, 1fr) minmax(134px, .95fr)}
+  .field-steppers {grid-template-columns: 38px minmax(0, 1fr) 38px; gap: 4px}
+  body.unlocked .field-steppers :is(input, select) {font-size: 16px}
+  body.unlocked .slot button {padding: 8px; font-size: 13px}
+  body.unlocked .stat {padding: 7px 2px}
+}
+@media (prefers-reduced-motion: reduce) {nav.tabs::before {transition: none}}
+</style>
 </head>
 <body>
 <div id="lock">
@@ -308,25 +492,32 @@ body.lock-leaving #lock{opacity:0;transform:scale(1.025);pointer-events:none}
   </div>
 </div>
 <header>
-  <h1 id="hdrTitle">Сбор счётчиков</h1>
-  <div class="sub" id="hdrSub">—</div>
+  <div class="workspace-header">
+    <img src="icons/icon-192.png" alt="" width="44" height="44">
+    <div>
+      <h1 id="hdrTitle">Сбор счётчиков</h1>
+      <div class="sub" id="hdrSub">—</div>
+    </div>
+  </div>
 </header>
 
 <main>
 <!-- ============ ВВОД ============ -->
 <section class="view on" id="v-input">
+  <h2 class="view-heading">Ввод счётчиков</h2>
   <div class="card">
+    <h3 class="card-title">Место установки</h3>
     <label>Ресурс</label>
     <div class="seg" id="resSeg"></div>
-    <div class="row">
+    <div class="place-fields">
       <div>
         <label for="inBld">Строение (адрес / ЖК)</label>
         <input id="inBld" list="bldList" autocomplete="off" placeholder="Дом, ЖК…, ул. …">
         <datalist id="bldList"></datalist>
       </div>
-      <div class="fix" style="width:44%">
+      <div>
         <label for="inSec">Секция</label>
-        <div class="row">
+        <div class="field-steppers">
           <button class="fix" id="secDec" aria-label="Предыдущая секция">−</button>
           <select id="inSec" class="big" style="padding:8px 2px;text-align:center"></select>
           <button class="fix" id="secInc" aria-label="Следующая секция">+</button>
@@ -334,15 +525,15 @@ body.lock-leaving #lock{opacity:0;transform:scale(1.025);pointer-events:none}
       </div>
     </div>
     <div class="muted" id="bldPreview" style="margin:6px 0 12px"></div>
-    <div class="row">
+    <div class="place-fields">
       <div>
         <label for="inType">Тип места</label>
         <input id="inType" list="typeList" autocomplete="off">
         <datalist id="typeList"></datalist>
       </div>
-      <div class="fix" style="width:44%">
+      <div>
         <label for="inName">Имя места</label>
-        <div class="row">
+        <div class="field-steppers">
           <button class="fix" id="nameDec" aria-label="Предыдущее">−</button>
           <input id="inName" class="big" inputmode="numeric" autocomplete="off" style="padding:8px 4px">
           <button class="fix" id="nameInc" aria-label="Следующее">+</button>
@@ -380,14 +571,16 @@ body.lock-leaving #lock{opacity:0;transform:scale(1.025);pointer-events:none}
       <button id="btnSaveSame">Сохранить + ещё сюда</button>
     </div>
   </div>
-  <div class="card">
-    <div class="muted" style="margin-bottom:6px">Последние записи — нажмите, чтобы исправить или удалить</div>
+  <div class="card recent-card">
+    <h3 class="card-title">Последние записи</h3>
+    <div class="muted" style="margin-bottom:6px">Нажмите на запись, чтобы исправить или удалить её.</div>
     <table class="list" id="recentTbl"><tbody></tbody></table>
   </div>
 </section>
 
 <!-- ============ СПИСОК ============ -->
 <section class="view" id="v-list">
+  <h2 class="view-heading">Список счётчиков</h2>
   <div class="card">
     <label for="meterTypes">Типы ПУ — Электро</label>
     <div class="muted" style="margin-bottom:8px">Введите типы приборов учёта по одному в строке. Они появятся для выбора во вкладке «Ввод» при выборе ресурса «Электро».</div>
@@ -412,7 +605,7 @@ body.lock-leaving #lock{opacity:0;transform:scale(1.025);pointer-events:none}
       </select>
     </div>
   </div>
-  <div class="card" style="padding:6px 10px">
+  <div class="card">
     <table class="list" id="listTbl">
       <thead><tr><th>Место</th><th>Строение</th><th>Номер</th></tr></thead>
       <tbody></tbody>
@@ -423,13 +616,16 @@ body.lock-leaving #lock{opacity:0;transform:scale(1.025);pointer-events:none}
 
 <!-- ============ ФАЙЛ ============ -->
 <section class="view" id="v-file">
+  <h2 class="view-heading">Файлы и настройки</h2>
   <div class="card stack">
+    <h3 class="card-title">Объект и монтажник</h3>
     <label for="sAddr">Адрес по умолчанию (для записей без строения)</label>
     <input id="sAddr" placeholder="г. Город, ул. Улица, д. 1">
     <label for="sWorker">Монтажник (для имени файла)</label>
     <input id="sWorker" placeholder="Фамилия">
   </div>
   <div class="card stack">
+    <h3 class="card-title">Импорт и выгрузка</h3>
     <label for="expBld">Что выгружать</label>
     <select id="expBld"></select>
     <div class="muted" id="expInfo"></div>
@@ -441,7 +637,8 @@ body.lock-leaving #lock{opacity:0;transform:scale(1.025);pointer-events:none}
     <div id="fileMsg"></div>
   </div>
   <div class="card stack">
-    <div class="muted">Распознавание: формат номера по ресурсам. <b>#</b> — цифра с корпуса счётчика, <b>?</b> — необязательная цифра, остальные символы ставятся как есть. Пример: <b>##_#######?</b> — «№ 20_3969714» и «24-13989086» дадут «20_3969714» и «24_13989086». Числа с тремя нулями в начале (показания дисплея) номером не считаются.</div>
+    <h3 class="card-title">Распознавание</h3>
+    <div class="muted">Задайте формат номера для каждого ресурса. <b>#</b> — цифра с корпуса счётчика, <b>?</b> — необязательная цифра, остальные символы ставятся как есть. Пример: <b>##_#######?</b> — «№ 20_3969714» и «24-13989086» дадут «20_3969714» и «24_13989086». Числа с тремя нулями в начале (показания дисплея) номером не считаются.</div>
     <div id="maskBox"></div>
     <label for="sBlds">Строения / ЖК — подсказки при вводе (по одному в строке, без секций)</label>
     <textarea id="sBlds" rows="4"></textarea>
@@ -458,6 +655,7 @@ body.lock-leaving #lock{opacity:0;transform:scale(1.025);pointer-events:none}
     <select id="sSort"><option value="num">по строению и номеру места</option><option value="entry">как в загруженном списке / по порядку ввода</option></select>
   </div>
   <div class="card stack">
+    <h3 class="card-title">Резервные копии и доступ</h3>
     <button id="btnBackup" style="width:100%">Резервная копия (JSON)</button>
     <button id="btnRestore" style="width:100%">Восстановить из копии</button>
     <input type="file" id="restoreInput" accept=".json,application/json" hidden>
@@ -468,8 +666,8 @@ body.lock-leaving #lock{opacity:0;transform:scale(1.025);pointer-events:none}
 </section>
 </main>
 
-<nav class="tabs">
-  <button class="on" data-v="input"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M7 12h10"/></svg>Ввод</button>
+<nav class="tabs" aria-label="Разделы программы" data-active="input">
+  <button class="on" data-v="input" aria-current="page"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M7 12h10"/></svg>Ввод</button>
   <button data-v="list"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>Список</button>
   <button data-v="file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h8"/></svg>Файл</button>
 </nav>

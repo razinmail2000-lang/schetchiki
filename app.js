@@ -2,7 +2,7 @@
 /* Сбор счётчиков — веб-приложение для монтажника.
    Данные хранятся в localStorage телефона; выгрузка — Excel (ExcelJS) в формате «Таблица счётчиков». */
 
-const APP_VER = '1.7.1';
+const APP_VER = '1.8.0';
 const RES = ['Тепло', 'ГВС', 'ХВС', 'Электро'];
 const TABLE_NO = { 'Тепло': 1, 'ГВС': 2, 'ХВС': 3, 'Электро': 4 };
 const CHAN_TABLE_NO = 5;
@@ -272,7 +272,13 @@ function showView(v) {
   if (curView === 'list' && v !== 'list' && !saveMeterTypes(false)) return;
   curView = v;
   document.querySelectorAll('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + v));
-  document.querySelectorAll('nav.tabs button').forEach(b => b.classList.toggle('on', b.dataset.v === v));
+  document.querySelector('nav.tabs').dataset.active = v;
+  document.querySelectorAll('nav.tabs button').forEach(b => {
+    const active = b.dataset.v === v;
+    b.classList.toggle('on', active);
+    if (active) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  });
   if (v === 'list') renderList();
   if (v === 'file') renderFile();
   if (v === 'input') renderInput();
