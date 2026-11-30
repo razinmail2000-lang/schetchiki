@@ -2,7 +2,7 @@
 /* Сбор счётчиков — веб-приложение для монтажника.
    Данные хранятся в localStorage телефона; выгрузка — Excel (ExcelJS) в формате «Таблица счётчиков». */
 
-const APP_VER = '1.7.0';
+const APP_VER = '1.7.1';
 const RES = ['Тепло', 'ГВС', 'ХВС', 'Электро'];
 const TABLE_NO = { 'Тепло': 1, 'ГВС': 2, 'ХВС': 3, 'Электро': 4 };
 const CHAN_TABLE_NO = 5;
@@ -1390,28 +1390,101 @@ async function passOk(p) {
   return bytesHex(bits) === PASS.hash;
 }
 let started = false;
+function renderLockCells() {
+  const inp = $('lockPwd'), box = $('lockCells');
+  const len = inp.value.length, count = Math.max(8, Math.min(12, len));
+  if (box.children.length !== count) {
+    box.innerHTML = Array.from({ length: count }, () => '<span class="lock-cell"><span></span></span>').join('');
+  }
+  box.style.setProperty('--cell-count', String(count));
+  const active = Math.min(inp.selectionStart == null ? len : inp.selectionStart, count - 1);
+  const focused = document.activeElement === inp && !inp.readOnly;
+  Array.from(box.children).forEach((cell, i) => {
+    const filled = i < len;
+    cell.classList.toggle('filled', filled);
+    cell.classList.toggle('active', focused && i === active);
+    cell.style.setProperty('--cell-index', String(i));
+    cell.firstElementChild.textContent = filled ? '•' : '';
+  });
+}
+function setLockState(state) {
+  $('lockForm').dataset.state = state;
+  $('lockPwd').setAttribute('aria-invalid', state === 'error' ? 'true' : 'false');
+  renderLockCells();
+}
+function lockReducedMotion() {
+  return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+async function lockPause(ms) { if (ms > 0) await new Promise(resolve => setTimeout(resolve, ms)); }
 function unlock() {
   document.body.classList.add('unlocked');
   try { sessionStorage.setItem('unlocked', PASS.hash); } catch (e) { }
   if (!started) { started = true; init(); }
 }
 function startLock() {
-  const inp = $('lockPwd'), msg = $('lockMsg');
-  if (!PASS) { msg.textContent = 'Не загружен файл пароля (pass.js). Откройте приложение с интернетом.'; msg.className = 'bad'; return; }
+  const inp = $('lockPwd'), msg = $('lockMsg'), btn = $('lockBtn'), form = $('lockForm');
+  const label = $('lockBtnLabel');
+  form.onsubmit = e => e.preventDefault();
+  setLockState('idle');
+  if (!PASS) {
+    msg.textContent = 'Не загружен файл пароля. Откройте приложение с интернетом.';
+    msg.className = 'bad'; btn.disabled = true; return;
+  }
   try { if (sessionStorage.getItem('unlocked') === PASS.hash) return unlock(); } catch (e) { }
-  let fails = 0;
-  if (!(window.crypto && crypto.subtle)) { msg.textContent = 'Откройте приложение по адресу https://…'; msg.className = 'bad'; return; }
-  $('lockForm').onsubmit = async e => {
-    e.preventDefault();
-    const p = inp.value.trim(); if (!p) return;
-    $('lockBtn').disabled = true; msg.className = 'muted'; msg.textContent = 'Проверка…';
-    const ok = await passOk(p).catch(() => false);
-    if (ok) { inp.value = ''; msg.textContent = ''; $('lockBtn').disabled = false; unlock(); return; }
-    fails++;
-    msg.className = 'bad'; msg.textContent = 'Неверный пароль';
-    inp.value = '';
-    setTimeout(() => { $('lockBtn').disabled = false; inp.focus(); }, Math.min(fails, 10) * 1000); // пауза растёт с каждой ошибкой
+  if (!(window.crypto && crypto.subtle)) {
+    msg.textContent = 'Для входа откройте приложение по защищённому адресу https://…';
+    msg.className = 'bad'; btn.disabled = true; return;
+  }
+  let fails = 0, busy = false, retryAt = 0;
+  const focusInput = () => { if (!document.body.classList.contains('unlocked')) inp.focus({ preventScroll: true }); };
+  const updateInput = () => {
+    if (!busy && Date.now() >= retryAt && form.dataset.state === 'error') {
+      setLockState('idle'); msg.textContent = ''; msg.className = '';
+    }
+    renderLockCells();
   };
-  setTimeout(() => inp.focus(), 100);
+  ['input', 'change'].forEach(name => inp.addEventListener(name, updateInput));
+  ['focus', 'blur', 'keyup', 'click', 'select', 'animationstart'].forEach(name => inp.addEventListener(name, renderLockCells));
+  form.onsubmit = async e => {
+    e.preventDefault();
+    if (busy || Date.now() < retryAt) return;
+    const p = inp.value.trim();
+    if (!p) { msg.textContent = 'Введите пароль для входа.'; msg.className = ''; focusInput(); return; }
+    busy = true; btn.disabled = true; inp.readOnly = true;
+    setLockState('checking');
+    label.textContent = 'Проверяем пароль'; msg.className = ''; msg.textContent = 'Проверка доступа…';
+    const begin = Date.now();
+    const ok = await passOk(p).catch(() => false);
+    await lockPause(lockReducedMotion() ? 0 : Math.max(0, 420 - (Date.now() - begin)));
+    if (ok) {
+      inp.value = '';
+      setLockState('success');
+      $('lockTitle').textContent = 'Доступ разрешён';
+      $('lockSubtitle').textContent = 'Открываем ваши объекты и записи';
+      label.textContent = 'Всё готово'; msg.textContent = 'Пароль подтверждён';
+      await lockPause(lockReducedMotion() ? 0 : 520);
+      document.body.classList.add('lock-leaving');
+      await lockPause(lockReducedMotion() ? 0 : 180);
+      unlock(); return;
+    }
+    fails++;
+    busy = false; inp.value = ''; inp.readOnly = false;
+    retryAt = Date.now() + Math.min(fails, 10) * 1000;
+    setLockState('error'); msg.className = 'bad';
+    const countdown = () => {
+      const left = Math.max(0, retryAt - Date.now());
+      if (left) {
+        const sec = Math.ceil(left / 1000);
+        label.textContent = `Повторить через ${sec} с`;
+        msg.textContent = 'Неверный пароль. Попробуйте ещё раз.';
+        setTimeout(countdown, Math.min(left, 1000));
+      } else {
+        btn.disabled = false; label.textContent = 'Войти в приложение'; focusInput();
+      }
+    };
+    countdown();
+  };
+  // На телефоне клавиатура откроется по касанию, не закрывая стартовый экран.
+  if (window.matchMedia && window.matchMedia('(pointer: fine)').matches) setTimeout(focusInput, 100);
 }
 window.addEventListener('DOMContentLoaded', startLock);
