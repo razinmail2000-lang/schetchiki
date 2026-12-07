@@ -2,7 +2,8 @@
 /* Сбор счётчиков — веб-приложение для монтажника.
    Данные хранятся в localStorage телефона; выгрузка — Excel (ExcelJS) в формате «Таблица счётчиков». */
 
-const APP_VER = '1.9.25';
+const APP_VER = '1.9.26';
+const PADDLE_READY = 'paddle-v6-small';
 const RES = ['Тепло', 'ГВС', 'ХВС', 'Электро'];
 const TABLE_NO = { 'Тепло': 1, 'ГВС': 2, 'ХВС': 3, 'Электро': 4 };
 const CHAN_TABLE_NO = 5;
@@ -676,11 +677,11 @@ function renderFile() {
   $('sPad').value = String(S.pad); $('sSort').value = S.sort;
   renderExpBld();
   $('sEngine').value = S.ocrEngine || 'paddle';
-  const ocr = localStorage.getItem('ocrReady');
   const want = (S.ocrEngine || 'paddle') === 'paddle' ? 'paddle' : 'tesseract';
-  $('verInfo').textContent = `Версия ${APP_VER} · записей ${S.recs.length} · распознавание (${want === 'paddle' ? 'PaddleOCR' : 'Tesseract'}): ` +
-    (ocr === want || (want === 'tesseract' && ocr) ? 'загружено, работает без интернета' : 'ещё не загружено — откройте камеру один раз с интернетом') +
-    (paddleFailed ? ' · PaddleOCR не запустился на этом устройстве, используется Tesseract' : '');
+  const ready = localStorage.getItem(want === 'paddle' ? PADDLE_READY : 'ocrReady') === (want === 'paddle' ? '1' : 'tesseract');
+  $('verInfo').textContent = `Версия ${APP_VER} · записей ${S.recs.length} · распознавание (${want === 'paddle' ? 'PP-OCRv6 Small' : 'Tesseract'}): ` +
+    (want === 'paddle' && paddleFailed ? 'не запустилось, используется Tesseract' :
+      ready ? 'загружено, работает без интернета' : 'ещё не загружено — откройте камеру один раз с интернетом');
 }
 function readSettings() {
   S.addr = $('sAddr').value.trim(); S.worker = $('sWorker').value.trim();
@@ -1067,7 +1068,7 @@ function getOcr(progress) {
       logger: m => { if (progress && m.status && !/recogniz/.test(m.status)) progress(m); },
     });
     await w.setParameters({ tessedit_char_whitelist: '0123456789-_', tessedit_pageseg_mode: '6', user_defined_dpi: '300' });
-    try { if (!localStorage.getItem('ocrReady')) localStorage.setItem('ocrReady', 'tesseract'); } catch (e) { }
+    try { localStorage.setItem('ocrReady', 'tesseract'); } catch (e) { }
     ocrWorker = w; return w;
   })();
   ocrLoading.catch(() => { ocrLoading = null; });
@@ -1264,13 +1265,13 @@ function preprocess(src, sx, sy, sw, sh, targetH, maxW = 2000, stretch = true) {
   g.putImageData(img, 0, 0);
   return c;
 }
-/* ---- PaddleOCR (PP-OCRv4 на ONNX Runtime) — основной модуль; Tesseract — запасной ---- */
+/* ---- PP-OCRv6 Small на ONNX Runtime с резервным Tesseract ---- */
 let paddleFailed = false;
 const usePaddle = () => S.ocrEngine !== 'tesseract' && !paddleFailed && window.PaddleOCR && window.ort;
 async function getPaddle(progress) {
   await swReady;
   await PaddleOCR.load(new URL('./', location.href).href, (label, f) => progress && progress({ status: label, progress: f }));
-  try { localStorage.setItem('ocrReady', 'paddle'); } catch (e) { }
+  try { localStorage.setItem(PADDLE_READY, '1'); } catch (e) { }
   return PaddleOCR;
 }
 function rotCanvas(src, deg) {
@@ -1298,7 +1299,11 @@ async function startPaddleLoop(run) {
       try {
         const r = await PaddleOCR.read(cv, { maxSide: 960, maxLines: 8 });
         if (liveScan(run)) { const hit = onOcrText(r.text, paddleHits(r, SC.res)); miss = hit ? 0 : miss + 1; }
-      } catch (e) { console.warn(e); }
+      } catch (e) {
+        console.warn('paddle', e); paddleFailed = true;
+        if (liveScan(run)) startOcrLoop(run);
+        return;
+      }
     }
     if (liveScan(run)) SC.ocrTimer = setTimeout(tick, 30);
   };
@@ -1354,11 +1359,15 @@ function onOcrText(text, conf = 0) {
   else { $('frame').classList.remove('hit'); ocrStatus(ex.all.length ? 'Видно: ' + ex.all.slice(0, 3).join(', ') + ' — не по формату' : 'Наведите рамку на номер счётчика'); }
   return ex.hits.length > 0;
 }
-async function startCodeLoop(run) {
+async function startCodeLoop(run, startText) {
   clearTimeout(SC.codeTimer);
   const bd = await getBarcode();
   if (!liveScan(run)) return;
-  if (!bd) { if (S.scanMode === 'code') ocrStatus('Штрихкоды на этом устройстве не поддерживаются'); return; }
+  if (!bd) {
+    if (startText) startOcrLoop(run);
+    else ocrStatus('Штрихкоды на этом устройстве не поддерживаются');
+    return;
+  }
   let n = 0;
   const tick = async () => {
     if (!liveScan(run) || !useCode()) return;
@@ -1371,7 +1380,10 @@ async function startCodeLoop(run) {
         if (liveScan(run) && codes && codes.length) onCodes(codes);
       } catch (e) { console.warn(e); }
     }
-    if (liveScan(run)) SC.codeTimer = setTimeout(tick, 150);
+    if (!liveScan(run)) return;
+    // В авторежиме текст подключается после проверки целого кадра и увеличенного центра.
+    if (startText && n === 2) startOcrLoop(run);
+    SC.codeTimer = setTimeout(tick, 150);
   };
   tick();
 }
@@ -1424,8 +1436,8 @@ function retryScan() {
   SC.paused = false; SC.hist = [];
   $('scanRes').classList.remove('on'); $('frame').classList.remove('hit');
   ocrStatus('Наведите рамку на номер счётчика');
-  if (useText()) startOcrLoop(run);
-  if (useCode()) startCodeLoop(run);
+  if (useCode()) startCodeLoop(run, useText());
+  else startOcrLoop(run);
 }
 function cancelScanner() {
   const t = SC.target; SC.target = null;
@@ -1482,8 +1494,17 @@ async function recognizePhoto(file) {
         c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
         for (const deg of [0, -7, 7]) { // наклонённый номер — повтор с поворотом
           const r = await PaddleOCR.read(deg ? rotCanvas(c, deg) : c, { maxSide: 1280, maxLines: 40 });
-          const ex = extractNums(r.text, res); found.push(...ex.hits); all.push(...ex.all);
-          if (ex.hits.length) break;
+          const ex = extractNums(r.text, res);
+          all.push(...ex.all);
+          if (!ex.hits.length) continue;
+          const scores = new Map();
+          for (const line of r.lines) {
+            for (const num of extractNums(line.text, res).hits) {
+              scores.set(num, Math.max(scores.get(num) || 0, line.score));
+            }
+          }
+          found = ex.hits.sort((a, b) => (scores.get(b) || 0) - (scores.get(a) || 0));
+          break;
         }
       } catch (e) { console.warn('paddle', e); paddleFailed = true; }
     }
@@ -1853,10 +1874,10 @@ function init() {
     }).catch(e => console.warn('sw', e));
   }
   try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) { }
-  // при первом запуске с интернетом заранее скачиваем распознавание, чтобы на объекте работало без сети
   // при запуске с интернетом заранее скачиваем модуль распознавания, чтобы на объекте работало без сети
   const want = usePaddle() ? 'paddle' : 'tesseract';
-  if (localStorage.getItem('ocrReady') !== want && navigator.onLine && location.protocol !== 'file:') {
+  const ready = want === 'paddle' ? localStorage.getItem(PADDLE_READY) === '1' : localStorage.getItem('ocrReady') === 'tesseract';
+  if (!ready && navigator.onLine && location.protocol !== 'file:') {
     setTimeout(() => (want === 'paddle' ? getPaddle() : getOcr()).then(() => { if (curView === 'file') renderFile(); })
       .catch(e => { console.warn(e); if (want === 'paddle') paddleFailed = true; }), 3000);
   }

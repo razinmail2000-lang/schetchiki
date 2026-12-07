@@ -1,11 +1,11 @@
 /* Офлайн-кэш: приложение работает на объекте без интернета.
    При обновлении файлов увеличьте VERSION. */
-const VERSION = 'meters-v1.9.25';
+const VERSION = 'meters-v1.9.26';
 const SHELL = [
   './', 'index.html', 'app.js', 'pass.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png',
   'lib/exceljs.min.js', 'lib/jszip.min.js',
-  'lib/ort/ort.wasm.min.js', 'lib/paddle/paddle-ocr.js',
+  'lib/ort/ort.wasm.min.js', 'lib/paddle/paddle-ocr-v6.js',
   'lib/tesseract/tesseract.min.js', 'lib/tesseract/worker.min.js', 'lib/tesseract/lang/eng.traineddata.gz',
   'lib/zxing/barcode-ponyfill.js', 'lib/zxing/zxing_reader.wasm',
 ];
@@ -18,9 +18,11 @@ self.addEventListener('activate', e => {
     const oldKeys = (await caches.keys()).filter(k => k.startsWith('meters-') && k !== VERSION);
     for (const key of oldKeys) {
       const old = await caches.open(key);
-      // Уже скачанные модели сохраняем при обновлении: ocrReady хранится отдельно от кэша.
+      // Уже скачанные модели сохраняем при обновлении.
       for (const req of await old.keys()) {
-        if (/\/lib\/(paddle|ort|tesseract|zxing)\//.test(new URL(req.url).pathname) && !await cache.match(req)) {
+        const path = new URL(req.url).pathname;
+        const legacyPaddle = /\/lib\/paddle\/(ch_PP-OCRv4_|ppocr_keys_v1\.txt$|paddle-ocr\.js$)/.test(path);
+        if (!legacyPaddle && /\/lib\/(paddle|ort|tesseract|zxing)\//.test(path) && !await cache.match(req)) {
           const response = await old.match(req);
           if (response) await cache.put(req, response);
         }
