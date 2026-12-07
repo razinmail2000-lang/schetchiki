@@ -2,7 +2,7 @@
 /* Сбор счётчиков — веб-приложение для монтажника.
    Данные хранятся в localStorage телефона; выгрузка — Excel (ExcelJS) в формате «Таблица счётчиков». */
 
-const APP_VER = '1.9.26';
+const APP_VER = '1.9.27';
 const PADDLE_READY = 'paddle-v6-small';
 const RES = ['Тепло', 'ГВС', 'ХВС', 'Электро'];
 const TABLE_NO = { 'Тепло': 1, 'ГВС': 2, 'ХВС': 3, 'Электро': 4 };
@@ -63,14 +63,65 @@ function toastUndo(t, undo, ms = 6000) {
   el.querySelector('button').onclick = () => { el.classList.remove('on', 'act'); clearTimeout(toast._t); undo(); };
   clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('on', 'act'), ms);
 }
-function beep() {
+// «Деловой»: тихий тик раз в 960 мс и два восходящих тона при распознавании.
+const scanAudio = { context: null, search: null, success: null, source: null, owner: null };
+function addScanTone(buffer, offset, duration, frequency, volume) {
+  const rate = buffer.sampleRate, samples = buffer.getChannelData(0);
+  const start = Math.round(offset * rate);
+  for (let i = 0; i < Math.round(duration * rate); i++) {
+    const t = i / rate, phase = 2 * Math.PI * frequency * t;
+    const attack = Math.sin(Math.min(1, t / .008) * Math.PI / 2) ** 2;
+    const release = Math.sin(Math.min(1, (duration - t) / .028) * Math.PI / 2) ** 2;
+    samples[start + i] = volume * attack * release * Math.exp(-19 * t) *
+      (.8 * Math.sin(phase) + .2 * Math.sin(2 * phase));
+  }
+}
+function prepareScanAudio() {
   try {
-    navigator.vibrate && navigator.vibrate(80);
-    const ac = beep.ac || (beep.ac = new (window.AudioContext || window.webkitAudioContext)());
-    const o = ac.createOscillator(), g = ac.createGain();
-    o.frequency.value = 1500; g.gain.value = 0.15;
-    o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + 0.09);
-  } catch (e) { }
+    if (!scanAudio.context) {
+      const context = new (window.AudioContext || window.webkitAudioContext)();
+      const buffer = seconds => context.createBuffer(1, Math.round(seconds * 44100), 44100);
+      scanAudio.search = buffer(.96);
+      addScanTone(scanAudio.search, .12, .075, 720, .16);
+      scanAudio.success = buffer(.285);
+      addScanTone(scanAudio.success, 0, .09, 880, .33);
+      addScanTone(scanAudio.success, .125, .16, 1174.66, .35);
+      scanAudio.context = context;
+    }
+    if (scanAudio.context.state !== 'running') scanAudio.context.resume().catch(() => {});
+  } catch { /* Сканер работает и на устройствах без Web Audio. */ }
+}
+function stopScanAudio() {
+  scanAudio.owner = null;
+  if (scanAudio.source) {
+    scanAudio.source.stop();
+    scanAudio.source.disconnect();
+    scanAudio.source = null;
+  }
+}
+function playScanAudio(buffer, loop) {
+  if (!scanAudio.context || document.hidden) return;
+  try {
+    const source = scanAudio.context.createBufferSource();
+    source.buffer = buffer;
+    source.loop = loop;
+    source.connect(scanAudio.context.destination);
+    source.onended = () => {
+      if (scanAudio.source === source) { source.disconnect(); scanAudio.source = null; }
+    };
+    source.start();
+    scanAudio.source = source;
+  } catch { /* Недоступное аудиоустройство не прерывает распознавание. */ }
+}
+function startScanAudio(owner) {
+  stopScanAudio();
+  scanAudio.owner = owner;
+  playScanAudio(scanAudio.search, true);
+}
+function finishScanAudio(owner, found) {
+  if (scanAudio.owner !== owner) return;
+  stopScanAudio();
+  if (found) playScanAudio(scanAudio.success, false);
 }
 function ask(title, html, yes = 'Да', no = 'Отмена') {
   return new Promise(res => {
@@ -310,6 +361,7 @@ function renderHeader() {
 let curView = 'input';
 function showView(v) {
   if (curView === 'list' && v !== 'list' && !saveMeterTypes(false)) return;
+  if (v !== curView) stopScanAudio();
   curView = v;
   document.querySelectorAll('.view').forEach(e => e.classList.toggle('on', e.id === 'v-' + v));
   document.querySelector('nav.tabs').dataset.active = v;
@@ -1098,6 +1150,8 @@ const useCode = () => S.scanMode !== 'text';
 const liveScan = run => SC.on && SC.run === run && !SC.paused;
 
 async function openScanner(target, mode = 'normal') {
+  prepareScanAudio();
+  stopScanAudio();
   const session = ++SC.session;
   SC.target = target || null; // {id, draft} — пересканирование из окна правки
   if (!SC.target) syncCur();
@@ -1228,6 +1282,7 @@ function stopStream() {
   SC.stream = null; SC.track = null; $('video').srcObject = null;
 }
 function closeScanner() {
+  stopScanAudio();
   SC.on = false; SC.session++; SC.run++; SC.capture = null;
   clearTimeout(SC.ocrTimer); clearTimeout(SC.codeTimer);
   stopStream(); $('scan').classList.remove('on'); $('frame').classList.remove('hit');
@@ -1325,7 +1380,13 @@ async function startOcrLoop(run) {
   let w;
   try {
     w = await getOcr(m => { if (liveScan(run)) ocrStatus(`Загрузка распознавания… ${m.progress ? Math.round(m.progress * 100) + '%' : ''}`); });
-  } catch (e) { if (liveScan(run)) ocrStatus('Не удалось загрузить распознавание: ' + e.message); return; }
+  } catch (e) {
+    if (liveScan(run)) {
+      if (!useCode() || !barcode) finishScanAudio(run, false);
+      ocrStatus('Не удалось загрузить распознавание: ' + e.message);
+    }
+    return;
+  }
   if (!liveScan(run)) return;
   ocrStatus('Наведите рамку на номер счётчика');
   let n = 0;
@@ -1365,7 +1426,7 @@ async function startCodeLoop(run, startText) {
   if (!liveScan(run)) return;
   if (!bd) {
     if (startText) startOcrLoop(run);
-    else ocrStatus('Штрихкоды на этом устройстве не поддерживаются');
+    else { finishScanAudio(run, false); ocrStatus('Штрихкоды на этом устройстве не поддерживаются'); }
     return;
   }
   let n = 0;
@@ -1416,7 +1477,8 @@ function onCodes(codes) {
 }
 function showResult(num, src, all) {
   SC.paused = true; clearTimeout(SC.ocrTimer); clearTimeout(SC.codeTimer);
-  beep();
+  finishScanAudio(SC.run, true);
+  try { navigator.vibrate?.(80); } catch { }
   const v = $('video');
   SC.shot = v.videoWidth ? toJpeg(v, v.videoWidth, v.videoHeight) : null; // кадр счётчика в момент распознавания
   $('frame').classList.add('hit');
@@ -1433,6 +1495,7 @@ function showResult(num, src, all) {
 function retryScan() {
   if (!SC.track || SC.mode === 'flash') return;
   const run = ++SC.run;
+  startScanAudio(run);
   SC.paused = false; SC.hist = [];
   $('scanRes').classList.remove('on'); $('frame').classList.remove('hit');
   ocrStatus('Наведите рамку на номер счётчика');
@@ -1476,6 +1539,9 @@ async function detectCodes(bd, src, res) {
 }
 /* распознавание с фотографии (запасной вариант, если живая камера недоступна) */
 async function recognizePhoto(file) {
+  const soundOwner = Symbol('photo');
+  startScanAudio(soundOwner);
+  let recognized = false;
   const box = $('numMsg');
   box.innerHTML = '<div class="msg">Распознаю фото…</div>';
   try {
@@ -1530,9 +1596,10 @@ async function recognizePhoto(file) {
     box.innerHTML = (found.length ? `<div class="msg ok">Найдено: ${esc(found[0])} — проверьте</div>` : '<div class="msg warn">Номер по формату не найден. Снимите ближе и ровнее или введите вручную.</div>') +
       (chips.length ? `<div class="chips">${chips.map(c => `<button type="button" class="chip" data-pick="${esc(c)}">${esc(c)}</button>`).join('')}</div>` : '');
     if (found.length) { const keep = box.innerHTML; checkNumField(); box.innerHTML = keep + box.innerHTML; }
+    recognized = found.length > 0;
   } catch (e) {
     console.error(e); box.innerHTML = `<div class="msg bad">Ошибка распознавания: ${esc(e.message)}</div>`;
-  }
+  } finally { finishScanAudio(soundOwner, recognized); }
 }
 
 /* ---------------- события ---------------- */
@@ -1790,7 +1857,7 @@ function bind() {
   $('eClear').onclick = () => $('dlgEdit').close('clear');
   $('eNum').oninput = checkEditNum;
   $('eRes').onchange = () => { renderEditMeterType(); checkEditNum(); };
-  $('btnPhoto').onclick = () => { syncCur(); $('photoInput').click(); };
+  $('btnPhoto').onclick = () => { prepareScanAudio(); syncCur(); $('photoInput').click(); };
   $('photoInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) recognizePhoto(f); };
   $('recentTbl').onclick = e => { const tr = e.target.closest('tr[data-id]'); if (tr) openEdit(tr.dataset.id); };
   // сканер
@@ -1811,7 +1878,11 @@ function bind() {
   $('scanZoom').oninput = e => setTrackControls({ zoom: +e.target.value }).catch(() => {});
   $('scanFlash').onclick = takeFlashPhoto;
   $('scanNativePhoto').onclick = () => { closeScanner(); $('btnPhoto').click(); };
-  document.addEventListener('visibilitychange', () => { if (document.hidden && SC.on) cancelScanner(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return;
+    stopScanAudio();
+    if (SC.on) cancelScanner();
+  });
   // список
   $('btnMeterTypes').onclick = () => saveMeterTypes();
   $('meterTypes').onchange = () => saveMeterTypes(false);
