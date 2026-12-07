@@ -42,6 +42,13 @@ button:disabled{opacity:.45}
 .row{display:flex;gap:8px;align-items:stretch}
 .row>*{flex:1;min-width:0}
 .row>.fix{flex:0 0 auto}
+body.unlocked #btnScan {display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; padding-inline: 6px; touch-action: pan-y pinch-zoom}
+#btnScan svg {width: 24px; height: 24px; flex: none; pointer-events: none}
+#btnScan .camera-plus {width: 14px; height: 14px}
+#btnScan .camera-plus, #btnScan .camera-torch, #btnScan .camera-flash {display: none}
+#btnScan:is([data-mode="torch"], [data-mode="flash"]) .camera-plus,
+#btnScan[data-mode="torch"] .camera-torch,
+#btnScan[data-mode="flash"] .camera-flash {display: block}
 .seg{display:flex;gap:6px}
 .seg button{flex:1;font-weight:600}
 .seg button.on{background:var(--acc);color:var(--acc-ink)}
@@ -92,8 +99,10 @@ table.list tr{cursor:pointer}
 #scan .cands button{min-height:38px;padding:6px 10px;background:#e6edf5;color:#111;font-variant-numeric:tabular-nums}
 #scan .zoom{width:100%;margin:8px 0 0}
 #scan .modes{display:flex;gap:6px;margin-bottom:8px}
+#scan .modes[hidden]{display:none}
 #scan .modes button{flex:1;min-height:38px;background:#ffffff26;color:#fff;font-size:14px}
 #scan .modes button.on{background:#ffd54a;color:#000;font-weight:600}
+#scanFlash, #scanNativePhoto {width: 100%; margin-top: 8px}
 dialog{border:0;border-radius:14px;padding:0;max-width:min(520px,calc(100vw - 32px));width:100%;background:var(--card);color:var(--ink)}
 dialog::backdrop{background:#0008}
 dialog .in{padding:16px}
@@ -367,9 +376,44 @@ body.unlocked .seg button.on {
 }
 .field-steppers {display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 5px}
 body.unlocked .field-steppers button {padding: 0; font-size: 21px}
-.place-fields {display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, .8fr); gap: 8px; margin-top: 12px}
-.place-fields label {margin-top: 0}
+.field-steppers button[data-step] {display: grid; place-items: center}
+.field-steppers button[data-step]::before {content: ""; grid-area: 1 / 1; width: 14px; border-top: 2px solid currentColor}
+.field-steppers button[data-step="1"]::after {content: ""; grid-area: 1 / 1; height: 14px; border-left: 2px solid currentColor}
+.place-fields {display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, .8fr); grid-template-rows: auto auto; grid-auto-flow: column; column-gap: 8px; margin-top: 12px}
+.place-fields > div:not(.drum-column) {display: contents}
+.place-fields label {grid-row: 1; margin-top: 0}
+label[for="inName"], label[for="eName"], .drum-column > label {text-align: center}
+.place-fields > div > :is(input, .field-steppers) {grid-row: 2; min-width: 0}
+.place-fields > .drum-column {grid-row: 1 / 3; align-self: end}
 #inMeterTypeBox {margin-top: 12px}
+.location-menu {
+  margin-top: 20px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.location-menu {display: grid; grid-template-columns: repeat(2, minmax(0, 190px)); gap: 16px}
+.location-menu > .drum-column + .drum-column::before {
+  content: "";
+  position: absolute;
+  bottom: 10px;
+  height: 26px;
+  inset-inline-start: -8px;
+  border-inline-start: 1px solid var(--line);
+  opacity: .65;
+}
+.drum-column {position: relative; min-width: 0; --drum-row: 32px}
+.drum-column > label {margin: 0 0 4px}
+body.unlocked .drum-column .drum-toggle {min-width: 0; padding: 0 2px; background: var(--bg); color: var(--ink); border-color: #637890; font-size: 18px; font-variant-numeric: tabular-nums}
+.drum-toggle strong {display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
+.drum-panel {position: absolute; z-index: 4; inset: calc(100% + 4px) 0 auto; padding: 3px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: 0 8px 18px #09111d60}
+body.unlocked .drum-column button.drum-clear {width: 100%; min-height: 36px; border: 0; background: transparent; color: var(--muted); font-size: 14px}
+.drum {position: relative; height: calc(var(--drum-row) * 5); overflow-y: auto; overscroll-behavior-y: contain; scroll-snap-type: y mandatory; scrollbar-width: none; touch-action: pan-y pinch-zoom; user-select: none; cursor: grab; border-radius: 12px; background: linear-gradient(to bottom, transparent 40%, #344f68 40%, #344f68 60%, transparent 60%), var(--bg); box-shadow: inset 0 0 0 1px var(--line)}
+.drum::-webkit-scrollbar {display: none}
+.drum:focus-visible {outline: 2px solid var(--focus); outline-offset: 2px}
+.drum.dragging {scroll-snap-type: none; cursor: grabbing}
+.drum::before, .drum::after {content: ""; display: block; height: calc(var(--drum-row) * 2)}
+.drum-row {height: var(--drum-row); line-height: var(--drum-row); text-align: center; scroll-snap-align: center; font-size: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
+.drum-row span {display: block; pointer-events: none}
 body.unlocked .stat {background: var(--bg); border: 1px solid var(--line); border-radius: 13px}
 body.unlocked .stat b {color: var(--ink)}
 body.unlocked table.list {table-layout: fixed}
@@ -522,12 +566,17 @@ nav.tabs button.on {color: #fff; font-weight: 700}
         <input id="inBld" list="bldList" autocomplete="off" placeholder="Дом, ЖК…, ул. …">
         <datalist id="bldList"></datalist>
       </div>
-      <div>
-        <label for="inSec">Секция</label>
+      <div class="drum-column">
+        <label for="inSecToggle" id="inSecLabel">Секция</label>
         <div class="field-steppers">
-          <button class="fix" id="secDec" aria-label="Предыдущая секция">−</button>
-          <select id="inSec" class="big" style="padding:8px 2px;text-align:center"></select>
-          <button class="fix" id="secInc" aria-label="Следующая секция">+</button>
+          <button type="button" data-step="-1" id="secDec" aria-label="Предыдущая секция"></button>
+          <button type="button" id="inSecToggle" class="drum-toggle" aria-labelledby="inSecLabel inSecValue" aria-expanded="false" aria-controls="inSecPanel"><strong id="inSecValue">—</strong></button>
+          <button type="button" data-step="1" id="secInc" aria-label="Следующая секция"></button>
+        </div>
+        <div id="inSecPanel" class="drum-panel" hidden>
+          <input type="hidden" id="inSec">
+          <div class="drum" tabindex="0" role="spinbutton" aria-labelledby="inSecLabel"></div>
+          <button type="button" class="drum-clear" aria-label="Очистить секцию" hidden>Очистить</button>
         </div>
       </div>
     </div>
@@ -539,11 +588,39 @@ nav.tabs button.on {color: #fff; font-weight: 700}
         <datalist id="typeList"></datalist>
       </div>
       <div>
-        <label for="inName">Имя места</label>
+        <label for="inName">Номер помещения</label>
         <div class="field-steppers">
-          <button class="fix" id="nameDec" aria-label="Предыдущее">−</button>
+          <button class="fix" data-step="-1" id="nameDec" aria-label="Предыдущее"></button>
           <input id="inName" class="big" inputmode="numeric" autocomplete="off" style="padding:8px 4px">
-          <button class="fix" id="nameInc" aria-label="Следующее">+</button>
+          <button class="fix" data-step="1" id="nameInc" aria-label="Следующее"></button>
+        </div>
+      </div>
+    </div>
+    <div id="locationMenu" class="location-menu" role="group" aria-label="Расположение счётчика">
+      <div class="drum-column">
+        <label for="inRiserToggle" id="inRiserLabel">Стояк</label>
+        <div class="field-steppers">
+          <button type="button" data-step="-1" aria-label="Уменьшить стояк"></button>
+          <button type="button" id="inRiserToggle" class="drum-toggle" aria-labelledby="inRiserLabel inRiserValue" aria-expanded="false" aria-controls="inRiserPanel"><strong id="inRiserValue">—</strong></button>
+          <button type="button" data-step="1" aria-label="Увеличить стояк"></button>
+        </div>
+        <div id="inRiserPanel" class="drum-panel" hidden>
+          <input type="hidden" id="inRiser">
+          <div class="drum" tabindex="0" role="spinbutton" aria-labelledby="inRiserLabel"></div>
+          <button type="button" class="drum-clear" aria-label="Очистить стояк" hidden>Очистить</button>
+        </div>
+      </div>
+      <div class="drum-column">
+        <label for="inFloorToggle" id="inFloorLabel">Этаж</label>
+        <div class="field-steppers">
+          <button type="button" data-step="-1" aria-label="Уменьшить этаж"></button>
+          <button type="button" id="inFloorToggle" class="drum-toggle" aria-labelledby="inFloorLabel inFloorValue" aria-expanded="false" aria-controls="inFloorPanel"><strong id="inFloorValue">—</strong></button>
+          <button type="button" data-step="1" aria-label="Увеличить этаж"></button>
+        </div>
+        <div id="inFloorPanel" class="drum-panel" hidden>
+          <input type="hidden" id="inFloor">
+          <div class="drum" tabindex="0" role="spinbutton" aria-labelledby="inFloorLabel"></div>
+          <button type="button" class="drum-clear" aria-label="Очистить этаж" hidden>Очистить</button>
         </div>
       </div>
     </div>
@@ -565,9 +642,12 @@ nav.tabs button.on {color: #fff; font-weight: 700}
     <input id="inNum" class="num" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="наведите камеру">
     <div id="numMsg"></div>
     <div class="row" style="margin-top:10px">
-      <button class="pri" id="btnScan">
-        <svg viewBox="0 0 24 24" width="20" height="20" style="vertical-align:-4px" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3.2"/></svg>
-        Камера
+      <button type="button" class="pri" id="btnScan" aria-labelledby="cameraModeLabel" aria-keyshortcuts="ArrowLeft ArrowRight" data-mode="normal">
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3.2"/></svg>
+        <svg class="camera-plus" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 8h10M8 3v10"/></svg>
+        <svg class="camera-torch" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(42 12 12)"><path d="M8 6h8v4l-2 2v8a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1v-8l-2-2zM8 9h8M12 2v2M8 3l1 1M16 3l-1 1"/><circle cx="12" cy="15" r=".4"/></g></svg>
+        <svg class="camera-flash" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M13 2 4 14h7l-1 8 10-13h-7z"/></svg>
+        <span id="cameraModeLabel" hidden>Камера</span>
       </button>
       <button class="fix" id="btnPhoto" title="Распознать с фото">Фото</button>
       <input type="file" id="photoInput" accept="image/*" capture="environment" hidden>
@@ -658,8 +738,8 @@ nav.tabs button.on {color: #fff; font-weight: 700}
     </select>
     <label for="sPad">Имя места: дополнять нулями до</label>
     <select id="sPad"><option value="0">не дополнять</option><option value="2">2 знаков</option><option value="3">3 знаков</option><option value="4">4 знаков</option></select>
-    <label for="sSort">Порядок строк в выгрузке</label>
-    <select id="sSort"><option value="num">по строению и номеру места</option><option value="entry">как в загруженном списке / по порядку ввода</option></select>
+    <label for="sSort">Порядок строк внутри секции</label>
+    <select id="sSort"><option value="num">по номеру места</option><option value="entry">по загруженному списку / по порядку ввода</option></select>
   </div>
   <div class="card stack">
     <h3 class="card-title">Резервные копии и доступ</h3>
@@ -696,6 +776,8 @@ nav.tabs button.on {color: #fff; font-weight: 700}
       <button data-m="code">Штрихкод/QR</button>
     </div>
     <input type="range" class="zoom" id="scanZoom" hidden>
+    <button type="button" class="pri" id="scanFlash" hidden>Снять со вспышкой</button>
+    <button type="button" id="scanNativePhoto" hidden>Открыть камеру телефона</button>
     <div class="res" id="scanRes">
       <div class="muted" style="color:#555" id="scanResSrc">Распознано</div>
       <input class="num" id="scanResNum" style="background:#f3f5f8;color:#111;border-color:#ccd" autocomplete="off" spellcheck="false">
@@ -717,13 +799,53 @@ nav.tabs button.on {color: #fff; font-weight: 700}
     <input id="eMeterType" list="meterTypeList" autocomplete="off" placeholder="Выберите или введите тип">
     <datalist id="meterTypeList"></datalist>
   </div>
-  <div class="row">
-    <div><label>Строение (адрес / ЖК)</label><input id="eBld" list="bldList" autocomplete="off"></div>
-    <div class="fix" style="width:34%"><label>Секция</label><select id="eSec"></select></div>
+  <div class="place-fields">
+    <div><label for="eBld">Строение (адрес / ЖК)</label><input id="eBld" list="bldList" autocomplete="off"></div>
+    <div class="drum-column">
+      <label for="eSecToggle" id="eSecLabel">Секция</label>
+      <div class="field-steppers">
+        <button type="button" data-step="-1" aria-label="Предыдущая секция"></button>
+        <button type="button" id="eSecToggle" class="drum-toggle" aria-labelledby="eSecLabel eSecValue" aria-expanded="false" aria-controls="eSecPanel"><strong id="eSecValue">—</strong></button>
+        <button type="button" data-step="1" aria-label="Следующая секция"></button>
+      </div>
+      <div id="eSecPanel" class="drum-panel" hidden>
+        <input type="hidden" id="eSec">
+        <div class="drum" tabindex="0" role="spinbutton" aria-labelledby="eSecLabel"></div>
+        <button type="button" class="drum-clear" aria-label="Очистить секцию" hidden>Очистить</button>
+      </div>
+    </div>
   </div>
   <div class="row">
     <div><label>Тип места</label><input id="eType" list="typeList"></div>
-    <div class="fix" style="width:34%"><label>Имя места</label><input id="eName" inputmode="numeric"></div>
+    <div class="fix" style="width:34%"><label for="eName">Номер помещения</label><input id="eName" inputmode="numeric"></div>
+  </div>
+  <div id="editLocation" class="location-menu" role="group" aria-label="Расположение счётчика">
+    <div class="drum-column">
+      <label for="eRiserToggle" id="eRiserLabel">Стояк</label>
+      <div class="field-steppers">
+        <button type="button" data-step="-1" aria-label="Уменьшить стояк"></button>
+        <button type="button" id="eRiserToggle" class="drum-toggle" aria-labelledby="eRiserLabel eRiserValue" aria-expanded="false" aria-controls="eRiserPanel"><strong id="eRiserValue">—</strong></button>
+        <button type="button" data-step="1" aria-label="Увеличить стояк"></button>
+      </div>
+      <div id="eRiserPanel" class="drum-panel" hidden>
+        <input type="hidden" id="eRiser">
+        <div class="drum" tabindex="0" role="spinbutton" aria-labelledby="eRiserLabel"></div>
+        <button type="button" class="drum-clear" aria-label="Очистить стояк" hidden>Очистить</button>
+      </div>
+    </div>
+    <div class="drum-column">
+      <label for="eFloorToggle" id="eFloorLabel">Этаж</label>
+      <div class="field-steppers">
+        <button type="button" data-step="-1" aria-label="Уменьшить этаж"></button>
+        <button type="button" id="eFloorToggle" class="drum-toggle" aria-labelledby="eFloorLabel eFloorValue" aria-expanded="false" aria-controls="eFloorPanel"><strong id="eFloorValue">—</strong></button>
+        <button type="button" data-step="1" aria-label="Увеличить этаж"></button>
+      </div>
+      <div id="eFloorPanel" class="drum-panel" hidden>
+        <input type="hidden" id="eFloor">
+        <div class="drum" tabindex="0" role="spinbutton" aria-labelledby="eFloorLabel"></div>
+        <button type="button" class="drum-clear" aria-label="Очистить этаж" hidden>Очистить</button>
+      </div>
+    </div>
   </div>
   <label>Номер счётчика</label>
   <div class="row">

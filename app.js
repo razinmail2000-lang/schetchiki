@@ -2,7 +2,7 @@
 /* Сбор счётчиков — веб-приложение для монтажника.
    Данные хранятся в localStorage телефона; выгрузка — Excel (ExcelJS) в формате «Таблица счётчиков». */
 
-const APP_VER = '1.8.1';
+const APP_VER = '1.9.25';
 const RES = ['Тепло', 'ГВС', 'ХВС', 'Электро'];
 const TABLE_NO = { 'Тепло': 1, 'ГВС': 2, 'ХВС': 3, 'Электро': 4 };
 const CHAN_TABLE_NO = 5;
@@ -25,6 +25,8 @@ const DEF = {
 };
 
 let S = load();
+// При запуске меняем только поля формы ввода, не места сохранённых счётчиков.
+Object.assign(S.cur, { riser: '1', floor: '1' });
 
 function load() {
   try {
@@ -80,8 +82,12 @@ function ask(title, html, yes = 'Да', no = 'Отмена') {
   });
 }
 const natCmp = (a, b) => String(a).localeCompare(String(b), 'ru', { numeric: true });
+function roomNameKey(value) {
+  const name = String(value ?? '').trim();
+  return /^\d+$/.test(name) ? name.replace(/^0+(?=\d)/, '') : name;
+}
 function padName(s) {
-  s = String(s ?? '').trim();
+  s = roomNameKey(s);
   return (/^\d+$/.test(s) && S.pad > 0) ? s.padStart(S.pad, '0') : s;
 }
 const maskOf = res => (S.masks[res] || '').trim();
@@ -144,15 +150,48 @@ function extractNums(text, res) {
     for (const d of uniq) if ((m ? fitsLen(d, m) : d.length >= 6) && !looksLikeReading(d)) hits.push(applyMask(d, m));
   return { hits: [...new Set(hits)], all: uniq };
 }
-const placeKey = r => [r.res, r.bld, r.type, r.name].join('|');
-const placeLabel = r => `${r.type && r.type !== 'Квартира' ? r.type + ' ' : 'кв. '}${r.name}`;
+function locationOf(r) {
+  return {
+    riser: String(r.riser ?? '').trim(),
+    floor: String(r.floor ?? '').trim(),
+  };
+}
+const placeKey = (r, resource = r.res) => JSON.stringify([resource, r.bld, r.type, roomNameKey(r.name)]);
+function placeLabel(r) {
+  const { riser, floor } = locationOf(r);
+  return [`${r.type && r.type !== 'Квартира' ? r.type + ' ' : 'кв. '}${padName(r.name)}`, riser && 'ст. ' + riser, floor && 'эт. ' + floor].filter(Boolean).join(' · ');
+}
+function sameLocation(a, b) {
+  const x = locationOf(a), y = locationOf(b);
+  return x.riser === y.riser && x.floor === y.floor;
+}
+// В старом шаблоне у места может быть пустая строка без стояка или этажа.
+function matchesSlot(r, p) {
+  const loc = locationOf(r);
+  return (!loc.riser || loc.riser === p.riser) && (!loc.floor || loc.floor === p.floor);
+}
+function availableSlot(slots, p) {
+  const compatible = slots.filter(r => matchesSlot(r, p));
+  return compatible.find(r => sameLocation(r, p)) ||
+    compatible.find(r => locationOf(r).riser || locationOf(r).floor) || compatible[0];
+}
 
 function sortRecs(arr) {
-  if (S.sort === 'entry') return arr.slice().sort((a, b) => a.ord - b.ord);
-  const sp = new Map(arr.map(r => [r, splitBld(r.bld)]));
-  const sn = r => { const s = sp.get(r).sec; return s ? +s : 9999; }; // общие помещения без секции — в конце строения
-  const tp = r => r.type === 'Квартира' ? 0 : 1;
-  return arr.slice().sort((a, b) => natCmp(sp.get(a).name, sp.get(b).name) || sn(a) - sn(b) || tp(a) - tp(b) || natCmp(a.type, b.type) || natCmp(a.name, b.name) || a.ord - b.ord);
+  const places = new Map(arr.map(record => [record, splitBld(record.bld)]));
+  const sectionNumber = place => place.sec ? Number(place.sec) : Number.MAX_SAFE_INTEGER;
+  const placeType = record => record.type === 'Квартира' ? 0 : 1;
+  return arr.slice().sort((a, b) => {
+    const first = places.get(a), second = places.get(b);
+    const sectionOrder = natCmp(first.name, second.name) ||
+      first.name.localeCompare(second.name, 'ru') ||
+      sectionNumber(first) - sectionNumber(second);
+    if (sectionOrder) return sectionOrder;
+
+    const entryOrder = a.ord - b.ord;
+    if (S.sort === 'entry') return entryOrder;
+    return placeType(a) - placeType(b) ||
+      natCmp(a.type, b.type) || natCmp(a.name, b.name) || entryOrder;
+  });
 }
 function dupMap() {
   const m = new Map();
@@ -301,29 +340,18 @@ function splitBld(b) {
   const m = String(b || '').match(/^(.*?)[\s\-–—,]*Секция\s*(\d+)\s*$/i);
   return m ? { name: m[1].trim(), sec: String(parseInt(m[2], 10)) } : { name: String(b || '').trim(), sec: '' };
 }
-const SEC_OPTS = '<option value="">без секции</option>' + Array.from({ length: SEC_MAX }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('');
-function fillSec(sel, sec) {
-  sel.innerHTML = SEC_OPTS;
-  if (sec && +sec > SEC_MAX) sel.insertAdjacentHTML('beforeend', `<option value="${esc(sec)}">${esc(sec)}</option>`);
-  sel.value = sec || '';
-}
 function fillBldList() {
   const names = [...new Set([...S.blds, ...S.recs.map(r => splitBld(r.bld).name)].filter(Boolean))];
   $('bldList').innerHTML = names.map(n => `<option value="${esc(n)}">`).join('');
 }
 function setBldFields(bld) {
   const s = splitBld(bld);
-  $('inBld').value = s.name; fillSec($('inSec'), s.sec);
+  $('inBld').value = s.name; setDrumValue($('inSec'), s.sec);
   updBldPreview();
 }
 function updBldPreview() {
   const g = glueBld($('inBld').value, $('inSec').value);
   $('bldPreview').textContent = g ? `В столбец «Строение»: ${g}` : 'Введите строение (адрес / ЖК) и/или выберите секцию';
-}
-function stepSec(d) {
-  const v = parseInt($('inSec').value || '0', 10) + d;
-  $('inSec').value = v < 1 ? '' : String(Math.min(SEC_MAX, v));
-  onBldChanged();
 }
 function onBldChanged() {
   const n = $('inBld').value.trim();
@@ -336,19 +364,37 @@ function renderInput() {
   fillBldList(); setBldFields(c.bld);
   $('typeList').innerHTML = S.types.map(t => `<option value="${esc(t)}">`).join('');
   $('inType').value = c.type;
-  $('inName').value = c.name;
+  $('inName').value = padName(c.name);
+  fillLocation('in', c);
   renderMeterTypes();
   $('inNum').placeholder = maskOf(c.res) ? 'формат ' + maskHint(maskOf(c.res)) : 'наведите камеру';
   renderPlace();
   renderRecent();
 }
+const locationRanges = { Riser: [0, 50, 'Без стояка'], Floor: [-10, 100, 'Без этажа'] };
+const locationDrums = new WeakMap();
+let activeDrum = null;
+function setDrumValue(input, value) {
+  input.value = value;
+  locationDrums.get(input)?.align();
+}
+function fillLocation(prefix, record) {
+  activeDrum?.close();
+  const loc = locationOf(record);
+  for (const field of Object.keys(locationRanges)) {
+    setDrumValue($(prefix + field), loc[field.toLowerCase()]);
+  }
+}
+function readLocation(prefix) {
+  return locationOf({ riser: $(prefix + 'Riser').value, floor: $(prefix + 'Floor').value });
+}
 function curPlace() {
-  return { res: S.cur.res, bld: glueBld($('inBld').value, $('inSec').value), type: $('inType').value.trim() || 'Квартира', name: padName($('inName').value), meterType: S.cur.res === 'Электро' ? $('inMeterType').value.trim() : '' };
+  return { res: S.cur.res, bld: glueBld($('inBld').value, $('inSec').value), type: $('inType').value.trim() || 'Квартира', name: padName($('inName').value), ...readLocation('in'), meterType: S.cur.res === 'Электро' ? $('inMeterType').value.trim() : '' };
 }
 function syncCur() { Object.assign(S.cur, curPlace()); save(); }
 function renderPlace() {
   const p = curPlace(), k = placeKey(p);
-  const here = sortRecs(S.recs.filter(r => placeKey(r) === k));
+  const here = sortRecs(S.recs.filter(r => placeKey(r) === k && (r.num ? sameLocation(r, p) : matchesSlot(r, p))));
   $('placeInfo').innerHTML = here.length
     ? `<span class="muted" style="align-self:center">${esc(p.res)}, ${esc(placeLabel(p))}:</span>` + here.map(r => `<span class="chip ${r.num ? '' : 'empty'}" data-id="${r.id}">${esc(r.num || 'пусто')}${r.photo ? ' 📷' : ''} ✎${meterTypeNote(r)}</span>`).join('')
     : `<span class="muted">${esc(p.res)}, ${esc(placeLabel(p))}: счётчиков ещё нет</span>`;
@@ -388,19 +434,20 @@ function onNameChanged() {
   syncCur(); renderPlace();
 }
 function gotoSlot(r) {
-  S.cur = { res: r.res, bld: r.bld, type: r.type || 'Квартира', name: r.name, meterType: meterTypeOf(r) || S.cur.meterType || '' };
+  S.cur = { res: r.res, bld: r.bld, type: r.type || 'Квартира', name: r.name, ...locationOf(r), meterType: meterTypeOf(r) || S.cur.meterType || '' };
   save(); renderInput();
 }
 function jumpEmpty(dir) {
   const p = curPlace();
   const list = sortRecs(S.recs.filter(r => r.res === p.res));
   const k = placeKey(p);
-  let idx = list.findIndex(r => placeKey(r) === k);
-  if (dir > 0 && idx >= 0) { while (idx + 1 < list.length && placeKey(list[idx + 1]) === k) idx++; }
+  const isCurrent = r => placeKey(r) === k && sameLocation(r, p);
+  let idx = list.findIndex(isCurrent);
+  if (dir > 0 && idx >= 0) { while (idx + 1 < list.length && isCurrent(list[idx + 1])) idx++; }
   const n = list.length;
   for (let i = 1; i <= n; i++) {
     const j = idx < 0 ? (dir > 0 ? i - 1 : n - i) : (idx + dir * i + n * 2) % n;
-    if (!list[j].num && placeKey(list[j]) !== k) return gotoSlot(list[j]);
+    if (!list[j].num && !isCurrent(list[j])) return gotoSlot(list[j]);
   }
   const own = list.find(r => !r.num && placeKey(r) === k);
   if (own) return toast('Пустой счётчик есть только в этом месте');
@@ -418,16 +465,16 @@ async function saveCurrent(advance) {
   if (!S.types.includes(p.type)) S.types.push(p.type);
   rememberMeterType(p.meterType);
   const k = placeKey(p);
-  const slot = sortRecs(S.recs.filter(r => placeKey(r) === k && !r.num))[0];
+  const slot = availableSlot(sortRecs(S.recs.filter(r => !r.num && placeKey(r) === k)), p);
   const src = $('inNum').dataset.src || 'ручной';
   let rec = slot;
-  const before = slot ? { num: slot.num, src: slot.src, ts: slot.ts, photo: slot.photo, meterType: slot.meterType || '' } : null;
+  const before = slot ? { num: slot.num, src: slot.src, ts: slot.ts, photo: slot.photo, meterType: slot.meterType || '', ...locationOf(slot) } : null;
   if (slot) {
-    Object.assign(slot, { num, src, ts: Date.now(), meterType: p.meterType });
+    Object.assign(slot, { num, src, ts: Date.now(), meterType: p.meterType, ...locationOf(p) });
   } else {
     const same = S.recs.filter(r => placeKey(r) === k);
     const ord = same.length ? Math.max(...same.map(r => r.ord)) + 0.001 : ++S.ord;
-    rec = { id: newId(), res: p.res, pos: '', type: p.type, name: p.name, bld: p.bld, num, meterType: p.meterType, src, ts: Date.now(), ord };
+    rec = { ...p, id: newId(), pos: '', num, src, ts: Date.now(), ord };
     S.recs.push(rec);
   }
   let photoMsg = '';
@@ -449,7 +496,7 @@ async function saveCurrent(advance) {
     if (!r) return;
     if (before) Object.assign(r, before); else S.recs = S.recs.filter(x => x.id !== savedId);
     if (r.photo && !(before && before.photo)) { delete r.photo; PDB.del(savedId).catch(() => { }); }
-    S.cur = { res: p.res, bld: p.bld, type: p.type, name: p.name, meterType: p.meterType };
+    S.cur = { ...p };
     save(); renderInput();
     $('inNum').value = num; checkNumField();
     toast('Запись отменена — можно пересканировать');
@@ -457,7 +504,7 @@ async function saveCurrent(advance) {
   if (advance) {
     const hasEmpty = S.recs.some(r => r.res === p.res && !r.num);
     if (hasEmpty) {
-      const leftHere = S.recs.some(r => placeKey(r) === k && !r.num);
+      const leftHere = S.recs.some(r => !r.num && placeKey(r) === k && matchesSlot(r, p));
       if (leftHere) { toast('В этом месте есть ещё пустой счётчик'); renderInput(); return; }
       jumpEmpty(1); return;
     }
@@ -485,7 +532,10 @@ function renderList() {
   fb.value = bv;
   const q = $('fText').value.trim().toLowerCase(), st = $('fState').value;
   let list = S.recs.filter(r => (!fr.value || r.res === fr.value) && (!fb.value || r.bld === fb.value));
-  if (q) list = list.filter(r => (r.name + ' ' + r.type + ' ' + r.num + ' ' + meterTypeOf(r)).toLowerCase().includes(q));
+  if (q) list = list.filter(r => {
+    const loc = locationOf(r);
+    return [r.name, r.type, r.num, meterTypeOf(r), loc.riser && 'стояк ' + loc.riser, loc.floor && 'этаж ' + loc.floor].join(' ').toLowerCase().includes(q);
+  });
   if (st === 'empty') list = list.filter(r => !r.num);
   if (st === 'dup') list = list.filter(r => r.num && dm.get(r.num) > 1);
   if (st === 'bad') list = list.filter(r => r.num && !fitsMask(r.num, r.res));
@@ -503,9 +553,10 @@ function openEdit(id) {
   editId = id;
   fillSelect($('eRes'), RES, r.res);
   $('eMeterType').value = meterTypeOf(r); renderEditMeterType();
+  fillLocation('e', r);
   fillBldList();
-  const sb = splitBld(r.bld); $('eBld').value = sb.name; fillSec($('eSec'), sb.sec);
-  $('eType').value = r.type; $('eName').value = r.name; $('eNum').value = r.num;
+  const sb = splitBld(r.bld); $('eBld').value = sb.name; setDrumValue($('eSec'), sb.sec);
+  $('eType').value = r.type; $('eName').value = padName(r.name); $('eNum').value = r.num;
   $('eMeta').textContent = r.ts ? `Записан ${new Date(r.ts).toLocaleString('ru-RU')} · источник: ${r.src || '—'}` : (r.src === 'import' ? 'Из загруженного файла' : '');
   renderEditPhoto(r);
   editShot = null;
@@ -533,7 +584,7 @@ async function editTakePhoto(file) {
 }
 let editShot = null; // новый кадр после пересканирования из окна правки
 function editDraft() {
-  return { res: $('eRes').value, bld: glueBld($('eBld').value, $('eSec').value), type: $('eType').value, name: $('eName').value, num: $('eNum').value, meterType: $('eRes').value === 'Электро' ? $('eMeterType').value.trim() : '' };
+  return { res: $('eRes').value, bld: glueBld($('eBld').value, $('eSec').value), type: $('eType').value, name: $('eName').value, num: $('eNum').value, ...readLocation('e'), meterType: $('eRes').value === 'Электро' ? $('eMeterType').value.trim() : '' };
 }
 function checkEditNum() {
   const res = $('eRes').value, n = normalizeNum($('eNum').value, res), msgs = [];
@@ -580,9 +631,9 @@ async function closeEdit() {
     const num = normalizeNum($('eNum').value, res);
     const dup = num && S.recs.find(x => x.num === num && x.id !== r.id);
     if (dup && !await ask('Повтор номера', `Номер <b>${esc(num)}</b> уже есть: ${esc(dup.res)}, ${esc(placeLabel(dup))}. Сохранить?`, 'Сохранить')) return;
-    if (num !== r.num) { r.ts = Date.now(); r.src = 'правка'; }
+    if (num !== r.num) { r.ts = num ? Date.now() : 0; r.src = num ? 'правка' : ''; }
     const bn = $('eBld').value.trim(); if (bn && !S.blds.includes(bn)) S.blds.push(bn);
-    Object.assign(r, { res, bld: glueBld(bn, $('eSec').value), type: $('eType').value.trim() || 'Квартира', name: padName($('eName').value), num, meterType: draft.meterType });
+    Object.assign(r, { ...draft, type: draft.type.trim() || 'Квартира', name: padName(draft.name), num });
     rememberMeterType(r.meterType);
     if (shot) {
       const b = await shot.catch(() => null);
@@ -609,9 +660,10 @@ function reopenEdit(target, num, shot) {
   openEdit(target.id);
   const t = target.draft;
   const sb = splitBld(t.bld);
-  $('eRes').value = t.res; $('eBld').value = sb.name; fillSec($('eSec'), sb.sec); $('eType').value = t.type; $('eName').value = t.name;
+  $('eRes').value = t.res; $('eBld').value = sb.name; setDrumValue($('eSec'), sb.sec); $('eType').value = t.type; $('eName').value = t.name;
   $('eNum').value = num != null ? normalizeNum(num, t.res) : t.num;
   $('eMeterType').value = t.meterType || ''; renderEditMeterType();
+  fillLocation('e', t);
   if (shot) editShot = shot;
   checkEditNum();
 }
@@ -662,30 +714,101 @@ const CENTER = { horizontal: 'center', vertical: 'middle', wrapText: true };
 const WIDTHS = [9, 24, 12, 12, 24, 18];
 const METER_HDR = ['№ поз.', 'Тип места', 'Имя места', 'Ресурс', 'Сетевой адрес', 'Строение'];
 const CHAN_HDR = ['№ канала.', 'Тип места', 'Порт', 'Ресурс', 'Сетевой адрес', 'Строение'];
+const RECORDED_AT_HDR = 'Время записи (UTC)';
+const RECORDED_AT_FMT = 'dd.mm.yyyy hh:mm:ss.000';
+const WATER_SHEET = 'ХВС_ГВС';
+const HEAT_USPD_SHEET = 'ТеплоУСПД';
+const UPGRADE_PROFILE_HDR = [
+  'Тип места', 'Имя места', 'Ресурс', 'Параметр ресурса', 'Вторичный прибор', 'Сетевой адрес',
+  'Параметер вторичного прибора',
+];
+const WATER_HDR = [
+  ...UPGRADE_PROFILE_HDR, 'Первичный прибор ', 'Серийный номер первичного прибора',
+  'Строение', 'Стояк', 'Этаж', RECORDED_AT_HDR,
+];
 
 function setupSheet(wb, name, title, header, addr) {
   const ws = wb.addWorksheet(name, {
     views: [{ state: 'frozen', ySplit: 3 }],
     pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, printTitlesRow: '3:3', margins: { left: 0.5, right: 0.5, top: 0.75, bottom: 0.75, header: 0.3, footer: 0.3 } },
   });
-  ws.columns = header.map((_, i) => ({ width: WIDTHS[i] || 26 }));
+  ws.columns = header.map((label, i) => ({ width: ['Стояк', 'Этаж'].includes(label) ? 10 : (WIDTHS[i] || 26) }));
   ws.mergeCells(1, 1, 1, header.length);
   Object.assign(ws.getCell('A1'), { value: addr || '', font: { name: FONT, size: 12, bold: true }, alignment: { horizontal: 'center', vertical: 'middle' } });
   ws.mergeCells(2, 1, 2, header.length);
   Object.assign(ws.getCell('A2'), { value: title, font: { name: FONT, size: 12, bold: true }, alignment: { horizontal: 'left', vertical: 'middle' } });
+  styleHeader(ws, header);
+  return ws;
+}
+function styleHeader(ws, header, firstCol = 1) {
   const hr = ws.getRow(3); hr.height = 30;
-  header.forEach((h, i) => Object.assign(hr.getCell(i + 1), {
+  header.forEach((h, i) => Object.assign(hr.getCell(i + firstCol), {
     value: h, font: { name: FONT, size: 11, bold: true }, alignment: CENTER, border: BORDER,
     fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFD9E1F2' } },
   }));
-  return ws;
 }
-function styleRow(ws, r, vals) {
+function styleRow(ws, r, vals, firstCol = 1) {
   const row = ws.getRow(r);
-  for (let c = 1; c <= ws.columnCount; c++) {
+  for (let c = firstCol; c <= ws.columnCount; c++) {
     const cell = row.getCell(c);
     if (vals && vals[c - 1] != null) cell.value = String(vals[c - 1]);
     cell.font = { name: FONT, size: 11 }; cell.alignment = CENTER; cell.border = BORDER; cell.numFmt = '@';
+  }
+}
+function writeRecordedAt(cell, record) {
+  cell.numFmt = RECORDED_AT_FMT;
+  if (record.num && Number.isFinite(record.ts) && record.ts > 0) cell.value = new Date(record.ts);
+}
+function addWaterSheet(wb, records) {
+  const ws = wb.addWorksheet(WATER_SHEET, { views: [{ state: 'frozen', ySplit: 3 }] });
+  ws.columns = [9, 9, 20, 20, 20, 16, 40, 20, 37, 20, 34, 26, 10, 10, 26].map(width => ({ width }));
+  styleHeader(ws, WATER_HDR, 3);
+
+  const rooms = new Map();
+  const water = sortRecs(records.filter(record => record.res === 'ГВС' || record.res === 'ХВС'));
+  for (const record of water) {
+    const key = placeKey(record, '');
+    if (!rooms.has(key)) rooms.set(key, []);
+    rooms.get(key).push(record);
+  }
+  let row = 4;
+  for (const meters of rooms.values()) {
+    // В формате UpGrade для помещения сначала идут строки ГВС, затем ХВС.
+    meters.sort((a, b) => Number(a.res === 'ХВС') - Number(b.res === 'ХВС'));
+    for (const record of meters) {
+      const { riser, floor } = locationOf(record);
+      const serial = String(record.num ?? '').trim();
+      const address = /^(?:\d{2}_)?(\d{7,8})$/.exec(serial);
+      styleRow(ws, row, [
+        null, null, record.type, padName(record.name), record.res, 'Объём1(м3)',
+        'Пульсар водосчетчик стандартный', null, 'Объём, прямой [м3]', record.res, serial || null,
+        record.bld, riser || null, floor || null,
+      ], 3);
+      if (address) Object.assign(ws.getCell(row, 8), { value: Number(address[1]), numFmt: '0' });
+      writeRecordedAt(ws.getCell(row, ws.columnCount), record);
+      row++;
+    }
+  }
+}
+function addHeatUspdSheet(wb, groups) {
+  const ws = wb.addWorksheet(HEAT_USPD_SHEET, { views: [{ state: 'frozen', ySplit: 3 }] });
+  // C:I совпадают с профилем теплосчётчика в шаблоне UpGrade.
+  const header = [...UPGRADE_PROFILE_HDR, 'Строение', 'Стояк', 'Этаж', RECORDED_AT_HDR];
+  ws.columns = [9, 9, 20, 20, 20, 27, 40, 33, 37, 26, 10, 10, 26].map(width => ({ width }));
+  styleHeader(ws, header, 3);
+  let row = 4;
+  for (const meters of groups) {
+    for (const record of meters) {
+      const { riser, floor } = locationOf(record);
+      const address = String(record.num ?? '').trim();
+      styleRow(ws, row, [
+        null, null, record.type, padName(record.name), record.res, 'Тепл. энерг.1 (ГКал)',
+        'Пульсар теплосчетчик стандартный', address || null, 'Энергия, тепло',
+        record.bld, riser || null, floor || null,
+      ], 3);
+      writeRecordedAt(ws.getCell(row, ws.columnCount), record);
+      row++;
+    }
   }
 }
 /* one Excel per building: recsAll — записи этого строения, bname — его имя */
@@ -693,26 +816,36 @@ async function buildWorkbook(recsAll = S.recs, bname = null) {
   const addr = bname == null ? S.addr : sheetAddr(bname);
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Сбор счётчиков ' + APP_VER; wb.created = new Date();
+  let heatGroups = [];
   for (const res of RES) {
-    const header = res === 'Электро' ? [...METER_HDR, 'Тип ПУ'] : METER_HDR;
-    const ws = setupSheet(wb, res, `Таблица ${TABLE_NO[res]} — ${res}`, header, addr);
     const recs = sortRecs(recsAll.filter(x => x.res === res));
-    const groups = [];
+    const header = [...METER_HDR];
+    if (res === 'Электро') header.push('Тип ПУ');
+    header.push('Стояк', 'Этаж', RECORDED_AT_HDR);
+    const ws = setupSheet(wb, res, `Таблица ${TABLE_NO[res]} — ${res}`, header, addr);
+    const groupsByPlace = new Map();
     for (const x of recs) {
-      const g = groups[groups.length - 1];
-      if (g && placeKey(g.items[0]) === placeKey(x)) g.items.push(x); else groups.push({ items: [x] });
+      const key = placeKey(x);
+      if (!groupsByPlace.has(key)) groupsByPlace.set(key, []);
+      groupsByPlace.get(key).push(x);
     }
-    const usePos = groups.length && groups.every(g => g.items[0].pos);
+    const groups = [...groupsByPlace.values()];
+    if (res === 'Тепло') heatGroups = groups;
+    const usePos = groups.every(items => items[0].pos);
     let r = 4;
-    groups.forEach((g, gi) => {
+    groups.forEach((items, gi) => {
       const r0 = r;
-      for (const x of g.items) {
-        const vals = [null, null, x.name, x.res, x.num || '', x.bld];
+      for (const x of items) {
+        const vals = [null, null, padName(x.name), x.res, x.num || '', x.bld];
         if (res === 'Электро') vals.push(meterTypeOf(x));
-        styleRow(ws, r, vals); r++;
+        const { riser, floor } = locationOf(x);
+        vals.push(riser || null, floor || null);
+        styleRow(ws, r, vals);
+        writeRecordedAt(ws.getCell(r, header.length), x);
+        r++;
       }
-      ws.getCell(r0, 1).value = usePos ? String(g.items[0].pos) : String(gi + 1);
-      ws.getCell(r0, 2).value = g.items[0].type;
+      ws.getCell(r0, 1).value = usePos ? String(items[0].pos) : String(gi + 1);
+      ws.getCell(r0, 2).value = items[0].type;
       if (r - r0 > 1) { ws.mergeCells(r0, 1, r - 1, 1); ws.mergeCells(r0, 2, r - 1, 2); }
     });
   }
@@ -725,6 +858,8 @@ async function buildWorkbook(recsAll = S.recs, bname = null) {
     return b ? splitBld(b).name === bname : buildingNames().length <= 1;
   });
   channels.forEach((ch, i) => styleRow(ws, 4 + i, ch));
+  addWaterSheet(wb, recsAll);
+  addHeatUspdSheet(wb, heatGroups);
   const buf = await wb.xlsx.writeBuffer();
   return new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 }
@@ -811,33 +946,60 @@ function cellText(ws, r, c, keepNl) {
   t = String(t ?? '');
   return (keepNl ? t.replace(/[ \t]+/g, ' ').replace(/ *\r?\n */g, '\n') : t.replace(/\s+/g, ' ')).trim();
 }
+function restoreWaterOrder(ws, recs) {
+  if (!ws || cellText(ws, 3, 4) !== 'Имя места' || cellText(ws, 3, 12) !== 'Строение') return;
+  const rooms = new Map();
+  for (let row = 4; row <= ws.rowCount; row++) {
+    const key = placeKey({ type: cellText(ws, row, 3), name: cellText(ws, row, 4), bld: cellText(ws, row, 12) }, '');
+    if (!rooms.has(key)) rooms.set(key, rooms.size);
+  }
+  const hot = recs.filter(r => r.res === 'ГВС'), cold = recs.filter(r => r.res === 'ХВС');
+  const rank = r => r ? (rooms.get(placeKey(r, '')) ?? Infinity) : Infinity;
+  // Сводный лист задаёт порядок помещений. Сливаем очереди, сохраняя порядок строк каждого ресурса.
+  let h = 0, c = 0;
+  for (const [index, slot] of recs.entries()) {
+    if (slot.res !== 'ГВС' && slot.res !== 'ХВС') continue;
+    const takeHot = h < hot.length && (c === cold.length || rank(hot[h]) <= rank(cold[c]));
+    const next = takeHot ? hot[h++] : cold[c++];
+    next.ord = index + 1;
+  }
+}
 async function parseWorkbook(buf) {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buf);
   const recs = [], channels = []; let addr = '', ord = 0; const blds = new Set(), types = new Set();
   wb.eachSheet(ws => {
+    if (ws.name === WATER_SHEET || ws.name === HEAT_USPD_SHEET) return; // Профили UpGrade повторяют строки листов ресурсов.
     let hdr = 0;
     for (let r = 1; r <= Math.min(12, ws.rowCount); r++) if (cellText(ws, r, 1).startsWith('№')) { hdr = r; break; }
     if (!hdr) return;
     const isChan = /канал/i.test(cellText(ws, hdr, 1));
-    const meterTypeCol = Array.from({ length: ws.columnCount }, (_, i) => i + 1).find(c => /^тип\s*пу$/i.test(cellText(ws, hdr, c))) || 0;
+    const columns = Array.from({ length: ws.columnCount }, (_, i) => cellText(ws, hdr, i + 1).toLowerCase());
+    const meterTypeCol = columns.findIndex(value => /^тип\s*пу$/.test(value)) + 1;
+    const riserCol = columns.indexOf('стояк') + 1, floorCol = columns.indexOf('этаж') + 1;
+    const timestampCol = columns.indexOf(RECORDED_AT_HDR.toLowerCase()) + 1;
     if (hdr > 1 && !addr) { const a = cellText(ws, 1, 1); if (a && a !== 'Адрес объекта') addr = a; }
-    const title = [ws.name, ...Array.from({ length: hdr - 1 }, (_, i) => cellText(ws, i + 1, 1))].join(' ');
-    const sheetRes = RES.find(x => new RegExp('(^|[^А-ЯЁа-яё])' + x + '([^А-ЯЁа-яё]|$)').test(title)) || '';
+    const sheetRes = RES.find(x => x.toLowerCase() === ws.name.trim().toLowerCase());
+    const tableTitle = hdr > 2 ? cellText(ws, hdr - 1, 1) : '';
+    const labelRes = RES.find(x => new RegExp('(^|[^А-ЯЁа-яё])' + x + '([^А-ЯЁа-яё]|$)', 'i').test(ws.name + ' ' + tableTitle));
     for (let r = hdr + 1; r <= ws.rowCount; r++) {
       const v = [1, 2, 3, 4, 5, 6].map(c => cellText(ws, r, c, isChan));
       if (!v.some(Boolean)) continue;
       if (isChan) { channels.push(v); continue; }
-      const res = sheetRes || RES.find(x => x === v[3]) || v[3];
+      const res = sheetRes || RES.find(x => x.toLowerCase() === v[3].toLowerCase()) || labelRes;
       if (!RES.includes(res)) continue;
+      if (!v[2] && !v[4]) continue;
       const rec = { id: newId(), res, pos: v[0], type: v[1] || 'Квартира', name: padName(v[2]), bld: v[5], num: v[4].replace(/\s+/g, ''), src: v[4] ? 'import' : '', ts: 0, ord: ++ord };
       rec.meterType = res === 'Электро' && meterTypeCol ? cellText(ws, r, meterTypeCol) : '';
-      if (!rec.name && !rec.num) continue;
+      rec.riser = riserCol ? cellText(ws, r, riserCol) : '';
+      rec.floor = floorCol ? cellText(ws, r, floorCol) : '';
+      if (rec.num && timestampCol) rec.ts = ws.getCell(r, timestampCol).value?.getTime?.() || 0;
       if (rec.bld) { const n = splitBld(rec.bld).name; if (n) blds.add(n); }
       if (rec.type) types.add(rec.type);
       recs.push(rec);
     }
   });
+  restoreWaterOrder(wb.getWorksheet(WATER_SHEET), recs);
   return { recs, channels, addr, blds: [...blds], types: [...types] };
 }
 async function doImport(file) {
@@ -878,11 +1040,11 @@ async function doImport(file) {
     for (const r of data.recs) rememberMeterType(meterTypeOf(r));
     S.sort = 'entry';
     const firstEmpty = data.recs.find(r => !r.num) || data.recs[0];
-    S.cur = { res: firstEmpty.res, bld: firstEmpty.bld, type: firstEmpty.type, name: firstEmpty.name, meterType: meterTypeOf(firstEmpty) };
+    S.cur = { res: firstEmpty.res, bld: firstEmpty.bld, type: firstEmpty.type, name: firstEmpty.name, ...locationOf(firstEmpty), meterType: meterTypeOf(firstEmpty) };
     if (!save()) { S = beforeState; msg.innerHTML = '<div class="msg bad">Файл не загружен: не удалось сохранить данные на телефоне. Прежние записи и фото сохранены.</div>'; return; }
     if (!append && beforeState.recs.some(r => r.photo)) await PDB.clear().catch(() => { });
     renderFile();
-    msg.innerHTML = `<div class="msg ok">Загружено ${data.recs.length} строк (${cnt}); уже с номерами: ${filled}. Порядок строк — как в файле.</div>`;
+    msg.innerHTML = `<div class="msg ok">Загружено ${data.recs.length} строк (${cnt}), с номерами: ${filled}. Внутри каждой секции сохранён порядок из файла.</div>`;
   } catch (e) {
     console.error(e); msg.innerHTML = `<div class="msg bad">Не удалось прочитать файл: ${esc(e.message)}</div>`;
   }
@@ -928,15 +1090,22 @@ async function getBarcode() {
   return barcode;
 }
 
-const SC = { on: false, paused: false, stream: null, track: null, hist: [], res: 'Тепло', ocrTimer: 0, codeTimer: 0 };
+const CAMERA_LABELS = { normal: 'Камера', torch: 'Камера с фонариком', flash: 'Камера со вспышкой' };
+const SC = { on: false, paused: false, session: 0, run: 0, stream: null, track: null, hist: [], res: 'Тепло', ocrTimer: 0, codeTimer: 0 };
 const useText = () => S.scanMode !== 'code';
 const useCode = () => S.scanMode !== 'text';
+const liveScan = run => SC.on && SC.run === run && !SC.paused;
 
-async function openScanner(target) {
+async function openScanner(target, mode = 'normal') {
+  const session = ++SC.session;
   SC.target = target || null; // {id, draft} — пересканирование из окна правки
   if (!SC.target) syncCur();
   const pl = SC.target ? SC.target.draft : S.cur;
-  SC.res = pl.res; SC.on = true; SC.paused = false; SC.hist = []; SC.shot = null;
+  SC.res = pl.res; SC.mode = mode; SC.on = true; SC.paused = false; SC.hist = []; SC.shot = null;
+  SC.capture = null;
+  SC.trackControls = Promise.resolve();
+  $('scanTorch').hidden = $('scanZoom').hidden = $('scanFlash').hidden = $('scanNativePhoto').hidden = true;
+  $('scanModes').hidden = mode === 'flash';
   $('scan').classList.add('on');
   $('scanRes').classList.remove('on');
   $('scanTitle').textContent = `${SC.target ? 'Исправление · ' : ''}${SC.res}, ${placeLabel(pl)} · ${maskOf(SC.res) ? 'формат ' + maskHint(maskOf(SC.res)) : ''}`;
@@ -944,19 +1113,32 @@ async function openScanner(target) {
   document.querySelectorAll('#scanModes button').forEach(b => b.classList.toggle('on', b.dataset.m === S.scanMode));
   setFrameShape();
   ocrStatus('Запуск камеры…');
+  let stream;
   try {
-    SC.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
   } catch (e) {
+    if (session !== SC.session) return;
+    if (mode === 'flash') { offerNativeCamera(); return; }
     ocrStatus('Нет доступа к камере: ' + e.message + '. Разрешите камеру в настройках браузера или используйте кнопку «Фото».');
     return;
   }
-  if (!SC.on) { stopStream(); return; }
-  const v = $('video'); v.srcObject = SC.stream; await v.play().catch(() => { });
-  SC.track = SC.stream.getVideoTracks()[0];
-  setupTrackControls();
-  ocrStatus('Наведите рамку на номер счётчика');
-  if (useText()) startOcrLoop();
-  if (useCode()) startCodeLoop();
+  if (session !== SC.session) { stream.getTracks().forEach(track => track.stop()); return; }
+  SC.stream = stream;
+  SC.track = stream.getVideoTracks()[0];
+  const v = $('video'); v.srcObject = stream; await v.play().catch(() => { });
+  if (session !== SC.session) return;
+  const caps = setupTrackControls();
+  if (mode === 'flash') {
+    await setupFlash(session);
+    return;
+  }
+  let torchReady = true;
+  if (mode === 'torch') {
+    torchReady = Boolean(caps.torch) && await toggleTorch(true);
+    if (session !== SC.session) return;
+  }
+  retryScan();
+  if (!torchReady) toast('Фонарик недоступен. Камера открыта без подсветки.', 4500);
 }
 function setFrameShape() {
   const f = $('frame');
@@ -965,20 +1147,88 @@ function setFrameShape() {
 }
 function setupTrackControls() {
   const t = SC.track, caps = t && t.getCapabilities ? t.getCapabilities() : {};
-  try { if (caps.focusMode && caps.focusMode.includes('continuous')) t.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) { }
-  const tb = $('scanTorch'); tb.hidden = !caps.torch; tb.classList.remove('on');
+  if (caps.focusMode?.includes('continuous')) setTrackControls({ focusMode: 'continuous' }).catch(() => {});
+  const tb = $('scanTorch'); tb.hidden = SC.mode === 'flash' || !caps.torch; tb.classList.remove('on'); tb.disabled = false;
+  tb.setAttribute('aria-pressed', 'false');
   const z = $('scanZoom');
   if (caps.zoom && caps.zoom.max > caps.zoom.min) {
     z.hidden = false; z.min = caps.zoom.min; z.max = Math.min(caps.zoom.max, caps.zoom.min * 8); z.step = caps.zoom.step || 0.1;
     z.value = (t.getSettings && t.getSettings().zoom) || caps.zoom.min;
   } else z.hidden = true;
+  return caps;
+}
+function setTrackControls(changes) {
+  const track = SC.track;
+  const pending = SC.trackControls.then(async () => {
+    if (!track || SC.track !== track) return;
+    const constraints = track.getConstraints();
+    const advanced = [...(constraints.advanced || []), changes];
+    // Заменяем прежнее значение настройки, сохраняя подсветку и зум независимо.
+    await track.applyConstraints({ ...constraints, advanced: [Object.assign({}, ...advanced)] });
+  });
+  SC.trackControls = pending.catch(() => {});
+  return pending;
+}
+async function toggleTorch(on) {
+  const track = SC.track, b = $('scanTorch');
+  b.disabled = true;
+  try {
+    await setTrackControls({ torch: on });
+    if (SC.track !== track) return false;
+    const torch = track.getSettings?.().torch;
+    if (typeof torch === 'boolean' && torch !== on) return false;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-pressed', String(on));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (SC.track === track) b.disabled = false;
+  }
+}
+async function setupFlash(session) {
+  try {
+    const capture = new ImageCapture(SC.track);
+    const caps = await capture.getPhotoCapabilities();
+    if (session !== SC.session) return;
+    if (caps.fillLightMode?.includes('flash')) {
+      SC.capture = capture;
+      $('scanFlash').hidden = false;
+      $('scanFlash').disabled = false;
+      ocrStatus('Наведите рамку на номер и нажмите «Снять со вспышкой»');
+      return;
+    }
+  } catch { /* Браузер или камера могут не поддерживать управление вспышкой. */ }
+  if (session === SC.session) offerNativeCamera();
+}
+function offerNativeCamera() {
+  $('scanFlash').hidden = true;
+  $('scanNativePhoto').hidden = false;
+  ocrStatus('Управление вспышкой недоступно в браузере. Включите её вручную в камере телефона.');
+}
+async function takeFlashPhoto() {
+  const session = SC.session, button = $('scanFlash');
+  if (!SC.capture || button.disabled) return;
+  button.disabled = true;
+  ocrStatus('Снимаю со вспышкой…');
+  let photo;
+  try {
+    photo = await SC.capture.takePhoto({ fillLightMode: 'flash' });
+  } catch {
+    if (session === SC.session) offerNativeCamera();
+    return;
+  }
+  if (session !== SC.session) return;
+  closeScanner();
+  await recognizePhoto(photo);
 }
 function stopStream() {
   if (SC.stream) SC.stream.getTracks().forEach(t => t.stop());
   SC.stream = null; SC.track = null; $('video').srcObject = null;
 }
 function closeScanner() {
-  SC.on = false; clearTimeout(SC.ocrTimer); clearTimeout(SC.codeTimer);
+  SC.on = false; SC.session++; SC.run++; SC.capture = null;
+  clearTimeout(SC.ocrTimer); clearTimeout(SC.codeTimer);
   stopStream(); $('scan').classList.remove('on'); $('frame').classList.remove('hit');
 }
 /* вырезаем область рамки из кадра и усиливаем контраст */
@@ -1035,11 +1285,11 @@ function paddleHits(r, res) {
   for (const l of r.lines) if (extractNums(l.text, res).hits.length) conf = Math.max(conf, l.score);
   return conf;
 }
-async function startPaddleLoop() {
+async function startPaddleLoop(run) {
   ocrStatus('Наведите рамку на номер счётчика');
   let n = 0, miss = 0;
   const tick = async () => {
-    if (!SC.on || SC.paused || !useText()) return;
+    if (!liveScan(run) || !useText()) return;
     // если номер долго не находится — пробуем выпрямить наклонённую строку (±8°), захватив область выше рамки
     const deg = miss >= 3 ? [0, -8, 8][n++ % 3] : 0;
     let cv = deg ? grabCrop(false, 480, 1600, 2.6) : grabCrop(false, 240, 1600);
@@ -1047,39 +1297,45 @@ async function startPaddleLoop() {
       if (deg) cv = rotCanvas(cv, deg);
       try {
         const r = await PaddleOCR.read(cv, { maxSide: 960, maxLines: 8 });
-        if (SC.on && !SC.paused) { const hit = onOcrText(r.text, paddleHits(r, SC.res)); miss = hit ? 0 : miss + 1; }
+        if (liveScan(run)) { const hit = onOcrText(r.text, paddleHits(r, SC.res)); miss = hit ? 0 : miss + 1; }
       } catch (e) { console.warn(e); }
     }
-    if (SC.on && !SC.paused) SC.ocrTimer = setTimeout(tick, 30);
+    if (liveScan(run)) SC.ocrTimer = setTimeout(tick, 30);
   };
   tick();
 }
-async function startOcrLoop() {
+async function startOcrLoop(run) {
   clearTimeout(SC.ocrTimer);
   if (usePaddle()) {
     try {
-      await getPaddle(m => ocrStatus(`Загрузка распознавания (${m.status})… ${m.progress ? Math.round(m.progress * 100) + '%' : ''}`));
-      return startPaddleLoop();
-    } catch (e) { console.warn('paddle', e); paddleFailed = true; ocrStatus('Модуль PaddleOCR не загрузился — работаю на Tesseract'); }
+      await getPaddle(m => { if (liveScan(run)) ocrStatus(`Загрузка распознавания (${m.status})… ${m.progress ? Math.round(m.progress * 100) + '%' : ''}`); });
+      if (liveScan(run)) startPaddleLoop(run);
+      return;
+    } catch (e) {
+      console.warn('paddle', e); paddleFailed = true;
+      if (!liveScan(run)) return;
+      ocrStatus('Модуль PaddleOCR не загрузился — работаю на Tesseract');
+    }
   }
   let w;
   try {
-    w = await getOcr(m => ocrStatus(`Загрузка распознавания… ${m.progress ? Math.round(m.progress * 100) + '%' : ''}`));
-  } catch (e) { ocrStatus('Не удалось загрузить распознавание: ' + e.message); return; }
+    w = await getOcr(m => { if (liveScan(run)) ocrStatus(`Загрузка распознавания… ${m.progress ? Math.round(m.progress * 100) + '%' : ''}`); });
+  } catch (e) { if (liveScan(run)) ocrStatus('Не удалось загрузить распознавание: ' + e.message); return; }
+  if (!liveScan(run)) return;
   ocrStatus('Наведите рамку на номер счётчика');
   let n = 0;
   const tick = async () => {
-    if (!SC.on || SC.paused || !useText()) return;
+    if (!liveScan(run) || !useText()) return;
     const cv = grabCrop();
     if (cv) {
       try {
         // кадры по очереди: «только цифры» и «весь текст» — второй лучше разделяет «№», подписи и номер
         await setWhitelist(w, (n++ % 2) === 0);
         const { data } = await w.recognize(cv);
-        if (SC.on && !SC.paused) onOcrText(data.text || '');
+        if (liveScan(run)) onOcrText(data.text || '');
       } catch (e) { console.warn(e); }
     }
-    if (SC.on && !SC.paused) SC.ocrTimer = setTimeout(tick, 80);
+    if (liveScan(run)) SC.ocrTimer = setTimeout(tick, 80);
   };
   tick();
 }
@@ -1098,23 +1354,24 @@ function onOcrText(text, conf = 0) {
   else { $('frame').classList.remove('hit'); ocrStatus(ex.all.length ? 'Видно: ' + ex.all.slice(0, 3).join(', ') + ' — не по формату' : 'Наведите рамку на номер счётчика'); }
   return ex.hits.length > 0;
 }
-async function startCodeLoop() {
+async function startCodeLoop(run) {
   clearTimeout(SC.codeTimer);
   const bd = await getBarcode();
+  if (!liveScan(run)) return;
   if (!bd) { if (S.scanMode === 'code') ocrStatus('Штрихкоды на этом устройстве не поддерживаются'); return; }
   let n = 0;
   const tick = async () => {
-    if (!SC.on || SC.paused || !useCode()) return;
+    if (!liveScan(run) || !useCode()) return;
     const v = $('video');
     if (v.videoWidth) {
       try {
         // через кадр — весь кадр и увеличенный центр (QR на Пульсаре мелкий, ~1 см)
         const src = (n++ % 2) ? centerCrop(v) : v;
         const codes = await bd.detect(src);
-        if (SC.on && !SC.paused && codes && codes.length) onCodes(codes);
+        if (liveScan(run) && codes && codes.length) onCodes(codes);
       } catch (e) { console.warn(e); }
     }
-    if (SC.on && !SC.paused) SC.codeTimer = setTimeout(tick, 150);
+    if (liveScan(run)) SC.codeTimer = setTimeout(tick, 150);
   };
   tick();
 }
@@ -1162,11 +1419,13 @@ function showResult(num, src, all) {
   SC.lastSrc = /QR/.test(src) ? 'QR' : /Штрих|DataMatrix/.test(src) ? 'штрихкод' : 'камера';
 }
 function retryScan() {
+  if (!SC.track || SC.mode === 'flash') return;
+  const run = ++SC.run;
   SC.paused = false; SC.hist = [];
   $('scanRes').classList.remove('on'); $('frame').classList.remove('hit');
   ocrStatus('Наведите рамку на номер счётчика');
-  if (useText()) startOcrLoop();
-  if (useCode()) startCodeLoop();
+  if (useText()) startOcrLoop(run);
+  if (useCode()) startCodeLoop(run);
 }
 function cancelScanner() {
   const t = SC.target; SC.target = null;
@@ -1256,14 +1515,232 @@ async function recognizePhoto(file) {
 }
 
 /* ---------------- события ---------------- */
+function bindLocationWheel(input, min, max, emptyLabel) {
+  const drum = input.nextElementSibling;
+  const panel = input.parentElement;
+  const column = panel.parentElement;
+  const toggle = column.querySelector('.drum-toggle');
+  const summary = toggle.querySelector('strong');
+  const clear = input.parentElement.querySelector('.drum-clear');
+  const values = Array.from({ length: max - min + 1 }, (_, i) => String(min + i));
+  const dashIndex = Math.max(0, -min);
+  values.splice(dashIndex, 0, '');
+  const count = values.length;
+  drum.setAttribute('aria-valuemin', min);
+  drum.setAttribute('aria-valuemax', max);
+  // Три копии диапазона дают непрерывный переход через границу.
+  const cycle = values.map(v => `<div class="drum-row" aria-hidden="true" data-value="${v}"><span>${v || '—'}</span></div>`).join('');
+  drum.innerHTML = cycle.repeat(3);
+  const dash = drum.children[count + dashIndex];
+  const extra = document.createElement('div');
+  extra.className = 'drum-row';
+  extra.setAttribute('aria-hidden', 'true');
+  extra.append(document.createElement('span'));
+  let timer, closeTimer, drag = null, dragged = false, touching = false;
+  const height = () => dash.offsetHeight;
+  const numeric = v => v !== '' && Number.isInteger(+v) && String(+v) === v && +v >= min && +v <= max;
+
+  function paint() {
+    if (!height()) return;
+    const pos = drum.scrollTop / height();
+    const center = Math.max(0, Math.min(drum.children.length - 1, Math.round(pos)));
+    for (let i = Math.max(0, center - 3); i <= Math.min(drum.children.length - 1, center + 3); i++) {
+      const d = Math.min(1, Math.abs(i - pos) / 2.7);
+      const text = drum.children[i].firstElementChild;
+      text.style.opacity = String(1 - d * .84);
+      text.style.transform = `scale(${1 - d * .18}, ${1 - d * .43})`;
+    }
+    const value = drum.children[center].dataset.value;
+    summary.textContent = value || '—';
+    if (numeric(value)) drum.setAttribute('aria-valuenow', value);
+    else drum.removeAttribute('aria-valuenow');
+    drum.setAttribute('aria-valuetext', value || emptyLabel);
+    clear.hidden = !value;
+    if (value !== input.value) {
+      input.value = value;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+  function align() {
+    clearTimeout(timer);
+    const value = input.value;
+    summary.textContent = value || '—';
+    const index = values.indexOf(value);
+    if (index >= 0) extra.remove();
+    else {
+      extra.dataset.value = value;
+      extra.firstElementChild.textContent = value;
+      if (!extra.parentNode) dash.before(extra);
+    }
+    if (!height()) return;
+    drum.scrollTop = (count + (index >= 0 ? index : dashIndex)) * height();
+    paint();
+  }
+  locationDrums.set(input, { align });
+  function close(focus = false) {
+    if (panel.hidden) return;
+    paint();
+    clearTimeout(closeTimer);
+    closeTimer = 0;
+    clearTimeout(timer);
+    drag = null;
+    touching = false;
+    drum.classList.remove('dragging');
+    panel.hidden = true;
+    toggle.setAttribute('aria-expanded', 'false');
+    activeDrum = null;
+    if (focus) toggle.focus({ preventScroll: true });
+  }
+  function closeAfterScroll() {
+    clearTimeout(closeTimer);
+    if (!touching && !drag && !panel.hidden) closeTimer = setTimeout(() => close(true), 950);
+  }
+  toggle.onclick = () => {
+    if (!panel.hidden) { close(true); return; }
+    activeDrum?.close();
+    activeDrum = { column, close };
+    panel.hidden = false;
+    toggle.setAttribute('aria-expanded', 'true');
+    align();
+    drum.focus({ preventScroll: true });
+    panel.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
+  column.addEventListener('focusout', e => {
+    if (e.relatedTarget && !column.contains(e.relatedTarget)) close();
+  });
+  drum.addEventListener('touchstart', () => { touching = true; clearTimeout(closeTimer); }, { passive: true });
+  const releaseTouch = () => { touching = false; if (!panel.hidden) closeAfterScroll(); };
+  drum.addEventListener('touchend', releaseTouch);
+  drum.addEventListener('touchcancel', releaseTouch);
+  new ResizeObserver(align).observe(drum);
+  drum.addEventListener('scroll', () => {
+    if (panel.hidden) return;
+    const previous = input.value;
+    paint();
+    if (previous !== input.value || closeTimer) closeAfterScroll();
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (!drag && height()) align(); }, 180);
+  });
+  function go(index, smooth = false) {
+    const behavior = smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant';
+    drum.scrollTo({ top: index * height(), behavior });
+    if (behavior === 'instant') paint();
+  }
+  function choose(value) {
+    input.value = value;
+    align();
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  for (const button of column.querySelectorAll('[data-step]')) {
+    button.onclick = () => {
+      activeDrum?.close();
+      const current = values.indexOf(input.value);
+      const index = current < 0 ? dashIndex : current;
+      choose(values[(index + Number(button.dataset.step) + count) % count]);
+    };
+  }
+  clear.onclick = () => { choose(''); close(true); };
+  drum.onkeydown = e => {
+    if (['Escape', 'Enter', ' '].includes(e.key)) { e.preventDefault(); e.stopPropagation(); close(true); return; }
+    const delta = { ArrowUp: -1, ArrowDown: 1, PageUp: -10, PageDown: 10 }[e.key];
+    if (delta !== undefined) go(Math.round(drum.scrollTop / height()) + delta);
+    else if (e.key === 'Home' || e.key === 'End') choose(String(e.key === 'Home' ? min : max));
+    else if (e.key === 'Delete' || e.key === 'Backspace') choose('');
+    else return;
+    e.preventDefault();
+  };
+  drum.onclick = e => {
+    if (dragged) return;
+    const row = e.target.closest('.drum-row');
+    if (row) { choose(row.dataset.value); close(true); }
+  };
+  // На телефоне инерцию обеспечивает браузер. На компьютере можно тянуть мышью.
+  drum.onpointerdown = e => {
+    clearTimeout(closeTimer);
+    dragged = false;
+    if (e.pointerType === 'mouse' && e.button === 0) drag = { y: e.clientY, top: drum.scrollTop };
+  };
+  drum.onpointermove = e => {
+    if (!drag || !(e.buttons & 1)) return;
+    const distance = drag.y - e.clientY;
+    if (!dragged && Math.abs(distance) < 4) return;
+    dragged = true;
+    drum.setPointerCapture(e.pointerId);
+    drum.classList.add('dragging');
+    drum.scrollTop = drag.top + distance;
+  };
+  function endDrag() {
+    if (!drag) return;
+    drag = null;
+    if (dragged) {
+      const index = Math.round(drum.scrollTop / height());
+      drum.classList.remove('dragging');
+      go(index, true);
+      closeAfterScroll();
+    }
+  }
+  drum.onpointerup = drum.onpointercancel = drum.onlostpointercapture = endDrag;
+  drum.onpointerleave = e => { if (!drum.hasPointerCapture(e.pointerId)) endDrag(); };
+}
+function bindCameraLaunch() {
+  const launch = $('btnScan');
+  const modes = Object.keys(CAMERA_LABELS);
+  let modeIndex = modes.indexOf('normal');
+  let start, suppressClick = false;
+  function showMode() {
+    const mode = modes[modeIndex];
+    launch.dataset.mode = mode;
+    launch.title = CAMERA_LABELS[mode];
+    $('cameraModeLabel').textContent = CAMERA_LABELS[mode];
+  }
+  function changeMode(step) {
+    modeIndex = (modeIndex + step + modes.length) % modes.length;
+    showMode();
+  }
+  showMode();
+  launch.onpointerdown = e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    suppressClick = false;
+    start = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    launch.setPointerCapture(e.pointerId);
+  };
+  launch.onpointerup = e => {
+    if (start?.id !== e.pointerId) return;
+    const dx = start.x - e.clientX, dy = Math.abs(start.y - e.clientY);
+    start = null;
+    if (Math.abs(dx) < 32 || Math.abs(dx) <= dy) return;
+    suppressClick = true;
+    changeMode(dx > 0 ? 1 : -1);
+  };
+  launch.onpointercancel = launch.onlostpointercapture = e => {
+    if (start?.id === e.pointerId) start = null;
+  };
+  launch.onkeydown = e => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    changeMode(e.key === 'ArrowLeft' ? 1 : -1);
+  };
+  launch.onclick = e => {
+    if (suppressClick && e.detail !== 0) { suppressClick = false; return; }
+    openScanner(null, modes[modeIndex]);
+  };
+}
 function bind() {
+  document.addEventListener('click', e => {
+    if (activeDrum && !activeDrum.column.contains(e.target)) activeDrum.close();
+  });
   document.querySelectorAll('nav.tabs button').forEach(b => b.onclick = () => { if (curView === 'file') readSettings(); showView(b.dataset.v); });
   $('resSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.cur.res = b.dataset.r; save(); renderInput(); };
+  for (const [field, range] of Object.entries(locationRanges)) {
+    bindLocationWheel($('in' + field), ...range);
+    bindLocationWheel($('e' + field), ...range);
+    $('in' + field).onchange = () => { syncCur(); renderPlace(); };
+  }
   $('inBld').onchange = onBldChanged;
   $('inBld').oninput = updBldPreview;
+  bindLocationWheel($('inSec'), 1, SEC_MAX, 'Без секции');
+  bindLocationWheel($('eSec'), 1, SEC_MAX, 'Без секции');
   $('inSec').onchange = onBldChanged;
-  $('secDec').onclick = () => stepSec(-1);
-  $('secInc').onclick = () => stepSec(1);
   $('inType').onchange = () => { syncCur(); renderPlace(); };
   $('inMeterType').onchange = syncCur;
   $('inName').onchange = onNameChanged;
@@ -1286,7 +1763,7 @@ function bind() {
   $('numMsg').onclick = e => { const b = e.target.closest('[data-pick]'); if (b) { $('inNum').value = b.dataset.pick; checkNumField(); } };
   $('btnSaveNext').onclick = () => saveCurrent(true);
   $('btnSaveSame').onclick = () => saveCurrent(false);
-  $('btnScan').onclick = () => openScanner();
+  bindCameraLaunch();
   $('placeInfo').onclick = e => { const c = e.target.closest('[data-id]'); if (c) openEdit(c.dataset.id); };
   $('eRescan').onclick = editRescan;
   $('eClear').onclick = () => $('dlgEdit').close('clear');
@@ -1307,10 +1784,12 @@ function bind() {
     setFrameShape(); if (!SC.paused) retryScan();
   };
   $('scanTorch').onclick = async () => {
-    const b = $('scanTorch'), on = !b.classList.contains('on');
-    try { await SC.track.applyConstraints({ advanced: [{ torch: on }] }); b.classList.toggle('on', on); } catch (e) { toast('Фонарик недоступен'); }
+    const session = SC.session, on = $('scanTorch').getAttribute('aria-pressed') !== 'true';
+    if (!await toggleTorch(on) && session === SC.session) toast('Фонарик недоступен');
   };
-  $('scanZoom').oninput = e => { try { SC.track.applyConstraints({ advanced: [{ zoom: +e.target.value }] }); } catch (er) { } };
+  $('scanZoom').oninput = e => setTrackControls({ zoom: +e.target.value }).catch(() => {});
+  $('scanFlash').onclick = takeFlashPhoto;
+  $('scanNativePhoto').onclick = () => { closeScanner(); $('btnPhoto').click(); };
   document.addEventListener('visibilitychange', () => { if (document.hidden && SC.on) cancelScanner(); });
   // список
   $('btnMeterTypes').onclick = () => saveMeterTypes();
