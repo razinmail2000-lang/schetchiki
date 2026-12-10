@@ -2,7 +2,7 @@
 /* Сбор счётчиков — веб-приложение для монтажника.
    Данные хранятся в localStorage телефона; выгрузка — Excel (ExcelJS) в формате «Таблица счётчиков». */
 
-const APP_VER = '1.9.27';
+const APP_VER = '1.9.28';
 const PADDLE_READY = 'paddle-v6-small';
 const RES = ['Тепло', 'ГВС', 'ХВС', 'Электро'];
 const TABLE_NO = { 'Тепло': 1, 'ГВС': 2, 'ХВС': 3, 'Электро': 4 };
@@ -1091,13 +1091,12 @@ async function doImport(file) {
     for (const b of data.blds) if (!S.blds.includes(b)) S.blds.push(b);
     for (const t of data.types) if (!S.types.includes(t)) S.types.push(t);
     for (const r of data.recs) rememberMeterType(meterTypeOf(r));
-    S.sort = 'entry';
     const firstEmpty = data.recs.find(r => !r.num) || data.recs[0];
     S.cur = { res: firstEmpty.res, bld: firstEmpty.bld, type: firstEmpty.type, name: firstEmpty.name, ...locationOf(firstEmpty), meterType: meterTypeOf(firstEmpty) };
     if (!save()) { S = beforeState; msg.innerHTML = '<div class="msg bad">Файл не загружен: не удалось сохранить данные на телефоне. Прежние записи и фото сохранены.</div>'; return; }
     if (!append && beforeState.recs.some(r => r.photo)) await PDB.clear().catch(() => { });
     renderFile();
-    msg.innerHTML = `<div class="msg ok">Загружено ${data.recs.length} строк (${cnt}), с номерами: ${filled}. Внутри каждой секции сохранён порядок из файла.</div>`;
+    msg.innerHTML = `<div class="msg ok">Загружено ${data.recs.length} строк (${cnt}), с номерами: ${filled}.</div>`;
   } catch (e) {
     console.error(e); msg.innerHTML = `<div class="msg bad">Не удалось прочитать файл: ${esc(e.message)}</div>`;
   }
