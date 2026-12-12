@@ -1,6 +1,6 @@
 /* Офлайн-кэш: приложение работает на объекте без интернета.
    При обновлении файлов увеличьте VERSION. */
-const VERSION = 'meters-v1.9.34';
+const VERSION = 'meters-v1.9.33';
 const SHELL = [
   './', 'index.html', 'app.js', 'pass.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png',
