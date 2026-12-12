@@ -491,6 +491,123 @@ nav.tabs button.on {color: #fff; font-weight: 700}
   body.unlocked .stat {padding: 7px 2px}
 }
 @media (prefers-reduced-motion: reduce) {nav.tabs::before {transition: none}}
+
+/* Полевой ввод. В режиме правки остаётся прежняя компоновка сканера. */
+#scanHead, #scanLive {display: contents}
+#scanPlaceToggle, #scanPlace:empty, #scanSave:empty {display: none}
+body.camera-open {overflow: hidden}
+body.camera-open > :is(main, header, nav) {visibility: hidden}
+#scan.quick.on {
+  --edge: #eef7ff73;
+  --scan-text: 0 1px 2px #000, 0 0 2px #000, 0 0 5px #0009;
+  --pad: 11px;
+  --tap: 42px;
+  --gap: 8px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, min(100%, 560px));
+  justify-content: center;
+  padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  overflow: hidden;
+  isolation: isolate;
+}
+#scan.quick video {z-index: -1}
+#scan.quick :is(#scanHead,.bottom) {
+  position: relative; inset: auto; z-index: 1;
+  min-width: 0; min-height: 0; padding: var(--pad);
+  border: 1px solid transparent; border-radius: 20px;
+  background: transparent; color: #fff;
+  text-shadow: var(--scan-text);
+}
+#scan.quick :is(button,input,select) {text-shadow: var(--scan-text)}
+#scan.quick .field-steppers button[data-step]::before,
+#scan.quick .field-steppers button[data-step]::after {filter: drop-shadow(0 1px 2px #000b)}
+#scan.quick #scanHead {display: flex; flex-direction: column; padding-top: 6px; max-height: 50dvh}
+#scan.quick #scanHead:has(#scanPlace[hidden]) {padding-bottom: 6px}
+#scan.quick .top {position: static; flex: none; padding: 0; background: none; gap: 6px}
+#scan.quick .top button {min-width: 38px; min-height: 38px; padding: 4px; background: transparent}
+#scan.quick .top button.on {background: #ffe39229; box-shadow: inset 0 0 0 1px #ffe392}
+#scan.quick #scanPlaceToggle {display: flex; align-items: center; gap: 6px; flex: 1; background: none; font-weight: 650; text-align: left}
+#scanPlaceToggle svg {flex: none; color: #c1e0f9}
+#scanPlaceToggle[aria-expanded="false"] svg {transform: rotate(180deg)}
+#scan.quick #scanPlaceTitle {white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
+#scan.quick #scanPlaceToggle[aria-expanded="false"] #scanPlaceTitle {white-space: normal; font-size: 14px; line-height: 1.25}
+#scan.quick #scanPlace {min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin}
+#scan.quick #scanPlace[hidden] {display: none}
+#scan.quick #placeCard {border: none; padding: 0; margin: 0; background: transparent; box-shadow: none}
+#scan.quick :is(#scanTitle,.card-title,#placeInfo,.slot,#placeCard > label,#inMeterTypeBox .muted) {display: none}
+#scan.quick .seg {margin-top: 5px; background: transparent; padding: 3px; border-color: transparent; border-radius: 13px}
+#scan.quick .seg button {min-height: calc(var(--tap) - 4px); font-size: 14px; padding: 3px 1px; color: #fff}
+#scan.quick :is(.place-fields,.location-menu,#inMeterTypeBox) {margin-top: var(--gap)}
+#scan.quick .place-fields {grid-template-columns: minmax(0, 1fr) minmax(134px, .92fr)}
+#scan.quick .location-menu {grid-template-columns: 1fr 1fr; gap: 14px; border: 0; padding-bottom: 0}
+#scan.quick .location-menu > .drum-column + .drum-column::before {left: -7px; border-color: #dfedff70}
+#scan.quick #placeCard label {font-size: 12px; color: #fff; margin: 0 0 3px; text-shadow: var(--scan-text)}
+#scan.quick .field-steppers {grid-template-columns: minmax(34px, var(--tap)) minmax(0,1fr) minmax(34px, var(--tap)); gap: 4px}
+#scan.quick #placeCard :is(input, select, .field-steppers button) {
+  min-height: var(--tap); height: var(--tap); min-width: 0;
+  border: 1px solid var(--edge); border-radius: 11px; color: white;
+  background: transparent; padding: 3px 7px; font-size: 16px;
+}
+#scan.quick #placeCard .field-steppers :is(button,input) {padding: 0 1px !important; font-size: 18px}
+#scan.quick #bldPreview {margin: 4px 0 0 !important; color: #fff; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis}
+#scan.quick #inMeterTypeBox:not([hidden]) {display: flex; align-items: center; gap: 7px}
+#scan.quick #inMeterTypeBox label {flex: 0 0 90px; line-height: 1.15}
+#scan.quick #placeCard select {flex: 1; color-scheme: dark}
+#scan.quick .drum-panel {background: #132337cc; border-color: #94aec9}
+#scan.quick .location-menu .drum-panel {inset: auto 0 calc(100% - 12px)}
+#scan.quick #scanLive {display: block; position: relative; min-height: 0; pointer-events: none}
+#scan.quick .frame {
+  left: 3%; right: 3%; top: 46%; height: clamp(42px, 42%, 135px);
+  transform: translateY(-50%); border-width: 2px; box-shadow: 0 0 3px #0005;
+}
+#scan.quick.code .frame {height: min(64%, 340px)}
+#scan.quick .hint {top: auto; bottom: 5px; left: 0; right: 0; font-size: 13px; line-height: 1.23}
+#scan.quick #scanStatus:not(:empty) {display: inline-block; padding: 4px 10px; text-shadow: var(--scan-text)}
+#scan.quick #scanStatus .msg {background: transparent; padding: 0; margin: 0}
+#scan.quick .raw {display: none}
+#scan.quick .modes {margin: 0; background: transparent; padding: 3px; gap: 3px; border-radius: 13px}
+#scan.quick .modes button {color: #f0f7ff; background: none; padding: 4px; font-size: 14px; white-space: nowrap}
+#scan.quick .seg button.on, #scan.quick .modes button.on {background: #1565a12b; color: #fff; box-shadow: inset 0 0 0 1.5px #b0dcff, 0 1px 3px #0005}
+#scan.quick .zoom {padding: 0; min-height: 26px; accent-color: #bbdefb; margin: 5px 0 0}
+#scan.quick .bottom {overflow-y: auto; max-height: 38dvh; overscroll-behavior: contain}
+#scan.quick.result :is(.modes,.zoom,#scanFlash,#scanNativePhoto) {display: none}
+body.unlocked #scan.quick .res {padding: 0; background: none}
+#scan.quick #scanResSrc {font-size: 12px; margin-bottom: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #fff !important}
+#scan.quick #scanResNum {min-height: var(--tap); padding: 5px; background: transparent !important; color: white !important; border-color: var(--edge) !important}
+#scan.quick .cands {flex-wrap: nowrap; overflow-x: auto; margin: 0; gap: 5px}
+#scan.quick .cands button {margin-top: 5px; white-space: nowrap; min-height: 32px; color: white; background: transparent; border: 1px solid var(--edge)}
+#scan.quick .res .row {margin-top: 5px !important}
+#scan.quick .res .row button {padding: 4px; min-height: 35px; background: transparent; color: #fff; font-size: 14px}
+#scan.quick #saveRow {margin-top: var(--gap) !important; gap: 7px}
+#scan.quick #saveRow button {border-radius: 12px; border: 1px solid #e8f4ffae; padding: 7px 5px; font-size: 15px; line-height: 1.22; min-height: 50px; color: white; background: transparent}
+#scan.quick #saveRow button.ok {background: #0752361f; border-color: #98f2cd; color: #e3fff4}
+#scan.quick #saveRow button:disabled {opacity: .8}
+#scan.quick button:focus-visible {outline: 2px solid #c1e4ff; outline-offset: -2px}
+body.camera-open #scanLive .toast {position: absolute; width: min(100%, 370px); top: 4px; bottom: auto; padding: 4px 5px 4px 11px; font-size: 13px; background: #112439eb; border-radius: 12px}
+body.camera-open #scanLive .toast button {min-height: 32px; padding: 3px 8px; font-size: 13px}
+@media (max-width: 369px), (max-height: 735px) {
+  #scan.quick.on {--tap: 36px; --pad: 8px; --gap: 5px}
+  #scan.quick #bldPreview {display: none}
+  #scan.quick #placeCard .field-steppers :is(button,input) {font-size: 16px}
+  #scan.quick .modes button, #scan.quick .seg button {font-size: 13px; min-height: 33px}
+  #scan.quick #saveRow button {font-size: 14px; min-height: 44px}
+  #scan.quick .drum-column {--drum-row: 28px}
+}
+@media (min-width: 580px) and (orientation: landscape) {
+  #scan.quick.on {grid-template-columns: minmax(300px, min(43%, 452px)) minmax(0, 1fr); grid-template-rows: minmax(0,1fr) auto; gap: 10px}
+  #scan.quick #scanHead {grid-row: 1 / -1; align-self: center; max-height: 100%; width: 100%}
+  #scan.quick .bottom {max-height: 54dvh}
+  #scan.quick #scanLive {grid-column: 2}
+}
+@media (max-height: 595px) and (max-width: 579px) {
+  #scan.quick #scanHead {max-height: 50dvh}
+  #scan.quick .bottom {max-height: 39dvh}
+  #scan.quick .hint {font-size: 11px; bottom: 0}
+  #scan.quick .res .row {gap: 4px; margin-top: 3px !important}
+  #scan.quick .res .row button {min-height: 32px}
+  #scan.quick .frame {height: min(52%, 92px)}
+}
 </style>
 </head>
 <body>
@@ -556,7 +673,7 @@ nav.tabs button.on {color: #fff; font-weight: 700}
 <!-- ============ ВВОД ============ -->
 <section class="view on" id="v-input">
   <h2 class="view-heading">Ввод счётчиков</h2>
-  <div class="card">
+  <div class="card" id="placeCard">
     <h3 class="card-title">Место установки</h3>
     <label>Ресурс</label>
     <div class="seg" id="resSeg"></div>
@@ -653,7 +770,7 @@ nav.tabs button.on {color: #fff; font-weight: 700}
       <input type="file" id="photoInput" accept="image/*" capture="environment" hidden>
     </div>
     <div id="photoBox" class="photoBox"></div>
-    <div class="row" style="margin-top:8px">
+    <div class="row" id="saveRow" style="margin-top:8px">
       <button class="ok" id="btnSaveNext">Сохранить → след.</button>
       <button id="btnSaveSame">Сохранить + ещё сюда</button>
     </div>
@@ -743,7 +860,7 @@ nav.tabs button.on {color: #fff; font-weight: 700}
   </div>
   <div class="card stack">
     <h3 class="card-title">Резервные копии и доступ</h3>
-    <button id="btnBackup" style="width:100%">Резервная копия (JSON)</button>
+    <button id="btnBackup" style="width:100%">Резервная копия с фото (JSON)</button>
     <button id="btnRestore" style="width:100%">Восстановить из копии</button>
     <input type="file" id="restoreInput" accept=".json,application/json" hidden>
     <button id="btnLock" style="width:100%">Заблокировать приложение (выход)</button>
@@ -762,13 +879,22 @@ nav.tabs button.on {color: #fff; font-weight: 700}
 <!-- ============ СКАНЕР ============ -->
 <div id="scan">
   <video id="video" playsinline muted></video>
-  <div class="frame" id="frame"></div>
+  <div id="scanHead">
   <div class="top">
     <button id="scanClose" aria-label="Закрыть">✕</button>
     <div class="t" id="scanTitle">Наведите рамку на номер</div>
+    <button id="scanPlaceToggle" type="button" aria-controls="scanPlace" aria-expanded="true">
+      <span id="scanPlaceTitle">Место установки</span>
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 12 5-5 5 5"/></svg>
+    </button>
     <button id="scanTorch" aria-label="Фонарик" hidden>💡</button>
   </div>
+  <div id="scanPlace"></div>
+  </div>
+  <div id="scanLive">
+  <div class="frame" id="frame"></div>
   <div class="hint"><div id="scanStatus">Запуск камеры…</div><div class="raw" id="scanRaw"></div></div>
+  </div>
   <div class="bottom">
     <div class="modes" id="scanModes">
       <button data-m="auto" class="on">Авто</button>
@@ -780,13 +906,15 @@ nav.tabs button.on {color: #fff; font-weight: 700}
     <button type="button" id="scanNativePhoto" hidden>Открыть камеру телефона</button>
     <div class="res" id="scanRes">
       <div class="muted" style="color:#555" id="scanResSrc">Распознано</div>
-      <input class="num" id="scanResNum" style="background:#f3f5f8;color:#111;border-color:#ccd" autocomplete="off" spellcheck="false">
+      <input class="num" id="scanResNum" aria-label="Распознанный номер" style="background:#f3f5f8;color:#111;border-color:#ccd" autocomplete="off" spellcheck="false">
       <div class="cands" id="scanCands"></div>
       <div class="row" style="margin-top:10px">
         <button id="scanRetry">Ещё раз</button>
         <button class="ok" id="scanAccept">Принять</button>
       </div>
     </div>
+    <div id="scanSave"></div>
+    <input type="file" id="scanFile" accept="image/*" capture="environment" hidden>
   </div>
 </div>
 

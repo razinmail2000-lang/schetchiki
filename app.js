@@ -1,8 +1,8 @@
 'use strict';
 /* Сбор счётчиков — веб-приложение для монтажника.
-   Данные хранятся в localStorage телефона; выгрузка — Excel (ExcelJS) в формате «Таблица счётчиков». */
+   Данные хранятся в IndexedDB телефона; выгрузка — Excel (ExcelJS) в формате «Таблица счётчиков». */
 
-const APP_VER = '1.9.28';
+const APP_VER = '1.9.33';
 const PADDLE_READY = 'paddle-v6-small';
 const RES = ['Тепло', 'ГВС', 'ХВС', 'Электро'];
 const TABLE_NO = { 'Тепло': 1, 'ГВС': 2, 'ХВС': 3, 'Электро': 4 };
@@ -22,33 +22,136 @@ const DEF = {
   pad: 3, sort: 'num', scanMode: 'auto', ocrEngine: 'paddle',
   bldAddr: {}, // строение → адрес для строки 1 Excel (из загруженного файла)
   recs: [], channels: [], ord: 0,
-  cur: { res: 'Тепло', bld: 'Дом-Секция 1', type: 'Квартира', name: '001', meterType: '' },
+  cur: { res: 'Тепло', bld: 'Дом-Секция 1', type: 'Квартира', name: '001', meterType: '', riser: '1', floor: '1' },
 };
 
-let S = load();
-// При запуске меняем только поля формы ввода, не места сохранённых счётчиков.
-Object.assign(S.cur, { riser: '1', floor: '1' });
-
-function load() {
-  try {
+// Старый ключ читается только при первом переносе. Версия и строки меняются в одной транзакции.
+let S = structuredClone(DEF);
+let revision = 0, pendingWrite = Promise.resolve(), prefsTimer;
+class StaleState extends Error {
+  constructor() { super('Данные изменились в другой вкладке. Обновите страницу и повторите правку.'); }
+}
+function normalizeState(data) {
+  if (!Array.isArray(data.recs)) throw new Error('В копии нет списка счётчиков');
+  const st = { ...structuredClone(DEF), ...data, masks: { ...DEF.masks, ...data.masks }, cur: { ...DEF.cur, ...data.cur } };
+  for (const r of ['ГВС', 'ХВС']) if (st.masks[r] === '##_########') st.masks[r] = DEF.masks[r];
+  st.blds = [...new Set((st.blds || []).map(b => splitBld(b).name).filter(Boolean))];
+  st.meterTypes = normalizeMeterTypes([...(Array.isArray(st.meterTypes) ? st.meterTypes : []), ...st.recs.map(meterTypeOf)]);
+  return st;
+}
+const PDB = {
+  db: null,
+  open() {
+    if (this.db) return this.db;
+    this.db = new Promise((resolve, reject) => {
+      const request = indexedDB.open('meterPhotos', 2);
+      request.onupgradeneeded = () => {
+        for (const name of ['p', 'records', 'meta']) {
+          if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name);
+        }
+      };
+      request.onblocked = () => { $('lockMsg').textContent = 'Для обновления базы закройте другие вкладки программы.'; };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result;
+        db.onversionchange = () => { db.close(); this.db = null; };
+        resolve(db);
+      };
+    }).catch(e => { this.db = null; throw e; });
+    return this.db;
+  },
+  async transaction(names, mode, run) {
+    const db = await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(names, mode);
+      let result, failure;
+      const abort = error => { failure = error; tx.abort(); };
+      tx.oncomplete = () => resolve(result());
+      tx.onabort = () => reject(failure || tx.error || new Error('Операция отменена'));
+      try { result = run(tx, abort); } catch (e) { abort(e); }
+    });
+  },
+  get(id) {
+    return this.transaction(['p'], 'readonly', tx => {
+      const read = tx.objectStore('p').get(id);
+      return () => read.result;
+    });
+  },
+  version() {
+    return this.transaction(['meta'], 'readonly', tx => {
+      const read = tx.objectStore('meta').get('current');
+      return () => read.result?.revision;
+    });
+  },
+  read() {
+    return this.transaction(['meta', 'records'], 'readonly', tx => {
+      const meta = tx.objectStore('meta').get('current'), rows = tx.objectStore('records').getAll();
+      return () => meta.result && { revision: meta.result.revision, state: { ...meta.result.fields, recs: rows.result } };
+    });
+  },
+  // Ключ строки — её позиция в массиве. Обычная запись обновляет только одну строку.
+  commit(expected, fields, { all, row, photos, remove, clearPhotos } = {}) {
+    return this.transaction(['meta', 'records', 'p'], 'readwrite', (tx, abort) => {
+      const meta = tx.objectStore('meta'), rows = tx.objectStore('records'), pics = tx.objectStore('p');
+      const current = meta.get('current');
+      current.onsuccess = () => {
+        try {
+          if ((current.result?.revision || 0) !== expected) return abort(new StaleState());
+          if (all) {
+            rows.clear();
+            all.forEach((value, i) => rows.add(value, i));
+          } else if (row) rows.put(row[1], row[0]);
+          if (clearPhotos) pics.clear();
+          if (remove) pics.delete(remove);
+          if (photos) for (const [id, file] of photos) {
+            if (!(file instanceof Blob) || !file.size) throw new Error('Пустой снимок. Повторите съёмку.');
+            pics.put(file, id);
+          }
+          meta.put({ revision: expected + 1, fields }, 'current');
+        } catch (e) { abort(e); }
+      };
+      return () => expected + 1;
+    });
+  }
+};
+async function loadProject() {
+  let snapshot = await PDB.read();
+  if (!snapshot) {
     const raw = localStorage.getItem(KEY);
-    if (raw) {
-      const s = JSON.parse(raw);
-      const st = Object.assign({}, DEF, s, { masks: Object.assign({}, DEF.masks, s.masks), cur: Object.assign({}, DEF.cur, s.cur) });
-      for (const r of ['ГВС', 'ХВС']) if (st.masks[r] === '##_########') st.masks[r] = DEF.masks[r]; // Пульсар: после года 7 или 8 цифр
-      st.blds = [...new Set((st.blds || []).map(b => splitBld(b).name).filter(Boolean))]; // старый формат «Дом-Секция 1» → «Дом»
-      st.meterTypes = normalizeMeterTypes([...(Array.isArray(st.meterTypes) ? st.meterTypes : []), ...st.recs.map(meterTypeOf)]);
-      return st;
+    const state = raw ? normalizeState(JSON.parse(raw)) : structuredClone(DEF);
+    const { recs, ...fields } = state;
+    let migrated = false;
+    try {
+      await PDB.commit(0, fields, { all: recs });
+      migrated = true;
+    } catch (e) { if (!(e instanceof StaleState)) throw e; }
+    snapshot = await PDB.read();
+    if (migrated && raw && snapshot.revision === 1 && JSON.stringify(snapshot.state.recs) === JSON.stringify(recs) && localStorage.getItem(KEY) === raw) {
+      localStorage.removeItem(KEY);
     }
-  } catch (e) { console.warn(e); }
-  return JSON.parse(JSON.stringify(DEF));
+  }
+  S = normalizeState(snapshot.state);
+  revision = snapshot.revision;
 }
-function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(S)); }
-  catch (e) { toast('Не удалось сохранить на телефоне: ' + e.message, 6000); return false; }
-  renderHeader();
-  return true;
+function persist(change = {}) {
+  clearTimeout(prefsTimer); prefsTimer = null;
+  const { recs, ...fields } = S;
+  const meta = structuredClone(fields);
+  const task = pendingWrite.then(async () => { revision = await PDB.commit(revision, meta, change); });
+  pendingWrite = task.catch(() => {});
+  return task;
 }
+async function save(change) {
+  try { await persist(change); renderHeader(); return true; }
+  catch (e) { toast('Не удалось сохранить: ' + e.message, 7000); return false; }
+}
+// Смена полей формы не переписывает весь дом. Быстрые изменения объединяем.
+function savePrefs() {
+  clearTimeout(prefsTimer);
+  prefsTimer = setTimeout(() => save(), 120);
+}
+window.addEventListener('pagehide', () => { if (started && prefsTimer) save(); });
+
 
 /* ---------------- утилиты ---------------- */
 function toast(t, ms = 2000) {
@@ -60,7 +163,15 @@ function toastUndo(t, undo, ms = 6000) {
   const el = $('toast');
   el.innerHTML = `<span>${esc(t)}</span><button type="button">Отменить</button>`;
   el.classList.add('on', 'act');
-  el.querySelector('button').onclick = () => { el.classList.remove('on', 'act'); clearTimeout(toast._t); undo(); };
+  el.querySelector('button').onclick = async () => {
+    if (savingReading || SC.processing || photoBusy) return;
+    el.classList.remove('on', 'act'); clearTimeout(toast._t);
+    savingReading = Promise.resolve().then(undo);
+    updateSaveButtons();
+    try { await savingReading; }
+    catch (e) { toast('Не удалось отменить запись: ' + e.message, 7000); }
+    finally { savingReading = null; updateSaveButtons(); }
+  };
   clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.remove('on', 'act'), ms);
 }
 // «Деловой»: тихий тик раз в 960 мс и два восходящих тона при распознавании.
@@ -268,10 +379,11 @@ function renderMeterTypes() {
 function saveMeterTypes(notify = true) {
   const before = S.meterTypes;
   S.meterTypes = normalizeMeterTypes($('meterTypes').value.split(/\r?\n/));
-  if (!save()) { S.meterTypes = before; return false; }
+  if (notify) save().then(ok => { if (ok) toast('Типы ПУ сохранены'); });
+  else if (JSON.stringify(before) !== JSON.stringify(S.meterTypes)) savePrefs();
   $('meterTypes').value = S.meterTypes.join('\n');
   renderMeterTypes();
-  if (notify) toast('Типы ПУ сохранены');
+
   return true;
 }
 function renderEditMeterType() {
@@ -279,28 +391,7 @@ function renderEditMeterType() {
   $('meterTypeList').innerHTML = allMeterTypes().map(t => `<option value="${esc(t)}">`).join('');
 }
 
-/* ---------------- ФОТО счётчиков (IndexedDB, ключ = id записи) ---------------- */
-const PDB = {
-  db: null,
-  open() {
-    return this.db || (this.db = new Promise((res, rej) => {
-      const r = indexedDB.open('meterPhotos', 1);
-      r.onupgradeneeded = () => r.result.createObjectStore('p');
-      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
-    }));
-  },
-  async tx(mode, fn) {
-    const db = await this.open();
-    return new Promise((res, rej) => {
-      const t = db.transaction('p', mode), rq = fn(t.objectStore('p'));
-      t.oncomplete = () => res(rq && rq.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
-    });
-  },
-  put(id, blob) { return this.tx('readwrite', s => s.put(blob, id)); },
-  get(id) { return this.tx('readonly', s => s.get(id)); },
-  del(id) { return this.tx('readwrite', s => s.delete(id)); },
-  clear() { return this.tx('readwrite', s => s.clear()); },
-};
+
 /* «говорящее» имя файла: ХВС_Дом-Секция-1_кв012_24_13989086 */
 function photoBase(r) {
   const clean = s => String(s || '').replace(/[\\/:*?"<>|№,;]+/g, '-').trim().replace(/\s+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
@@ -444,9 +535,10 @@ function readLocation(prefix) {
 function curPlace() {
   return { res: S.cur.res, bld: glueBld($('inBld').value, $('inSec').value), type: $('inType').value.trim() || 'Квартира', name: padName($('inName').value), ...readLocation('in'), meterType: S.cur.res === 'Электро' ? $('inMeterType').value.trim() : '' };
 }
-function syncCur() { Object.assign(S.cur, curPlace()); save(); }
+function syncCur() { Object.assign(S.cur, curPlace()); savePrefs(); }
 function renderPlace() {
   const p = curPlace(), k = placeKey(p);
+  if (SC.on && !SC.target) refreshScanPlace(p);
   const here = sortRecs(S.recs.filter(r => placeKey(r) === k && (r.num ? sameLocation(r, p) : matchesSlot(r, p))));
   $('placeInfo').innerHTML = here.length
     ? `<span class="muted" style="align-self:center">${esc(p.res)}, ${esc(placeLabel(p))}:</span>` + here.map(r => `<span class="chip ${r.num ? '' : 'empty'}" data-id="${r.id}">${esc(r.num || 'пусто')}${r.photo ? ' 📷' : ''} ✎${meterTypeNote(r)}</span>`).join('')
@@ -488,7 +580,7 @@ function onNameChanged() {
 }
 function gotoSlot(r) {
   S.cur = { res: r.res, bld: r.bld, type: r.type || 'Квартира', name: r.name, ...locationOf(r), meterType: meterTypeOf(r) || S.cur.meterType || '' };
-  save(); renderInput();
+  savePrefs(); renderInput();
 }
 function jumpEmpty(dir) {
   const p = curPlace();
@@ -506,64 +598,86 @@ function jumpEmpty(dir) {
   if (own) return toast('Пустой счётчик есть только в этом месте');
   toast('Пустых нет — всё заполнено');
 }
-async function saveCurrent(advance) {
-  const p = curPlace();
+let savingReading = null;
+function saveCurrent(advance) {
+  if (photoBusy || savingReading || SC.processing) return savingReading;
+  if (SC.on && !SC.target) return saveScan(advance);
+  const draft = { place: curPlace(), num: normalizeNum($('inNum').value, S.cur.res),
+    src: $('inNum').dataset.src || 'ручной', photo: pending?.blob };
+  savingReading = storeReading(advance, draft).catch(e => {
+    toast('Запись и фото не сохранены: ' + e.message, 7000);
+  }).finally(() => { savingReading = null; updateSaveButtons(); });
+  updateSaveButtons();
+  return savingReading;
+}
+async function storeReading(advance, draft, retry = true) {
+  const { place: p, num, src, photo } = draft;
   if (!p.name) { toast('Укажите имя места'); $('inName').focus(); return; }
-  const num = normalizeNum($('inNum').value, p.res);
   if (!num) { toast('Введите или отсканируйте номер'); return; }
   if (!fitsMask(num, p.res) && !await ask('Формат номера', `Номер <b>${esc(num)}</b> не соответствует формату <b>${esc(maskOf(p.res))}</b>. Всё равно сохранить?`, 'Сохранить')) return;
   const dup = S.recs.find(r => r.num === num);
   if (dup && !await ask('Повтор номера', `Номер <b>${esc(num)}</b> уже записан:<br>${esc(dup.res)}, ${esc(placeLabel(dup))}, ${esc(dup.bld)}.<br><br>Сохранить ещё раз?`, 'Сохранить повтор')) return;
-  const beforeState = JSON.parse(JSON.stringify(S));
-  if (!S.types.includes(p.type)) S.types.push(p.type);
-  rememberMeterType(p.meterType);
   const k = placeKey(p);
-  const slot = availableSlot(sortRecs(S.recs.filter(r => !r.num && placeKey(r) === k)), p);
-  const src = $('inNum').dataset.src || 'ручной';
-  let rec = slot;
-  const before = slot ? { num: slot.num, src: slot.src, ts: slot.ts, photo: slot.photo, meterType: slot.meterType || '', ...locationOf(slot) } : null;
-  if (slot) {
-    Object.assign(slot, { num, src, ts: Date.now(), meterType: p.meterType, ...locationOf(p) });
-  } else {
-    const same = S.recs.filter(r => placeKey(r) === k);
-    const ord = same.length ? Math.max(...same.map(r => r.ord)) + 0.001 : ++S.ord;
-    rec = { ...p, id: newId(), pos: '', num, src, ts: Date.now(), ord };
-    S.recs.push(rec);
+  const same = S.recs.filter(r => placeKey(r) === k);
+  const slot = availableSlot(sortRecs(same.filter(r => !r.num)), p);
+  const index = slot ? S.recs.indexOf(slot) : S.recs.length;
+  const ord = same.length ? Math.max(...same.map(r => r.ord)) + 0.001 : S.ord + 1;
+  const rec = slot ? { ...slot, num, src, ts: Date.now(), meterType: p.meterType, ...locationOf(p) }
+    : { ...p, id: newId(), pos: '', num, src, ts: Date.now(), ord };
+  const photos = photo ? [[rec.id, await stampPhoto(photo, rec)]] : null;
+  if (photo) rec.photo = 1;
+  const previous = slot?.photo && photo ? await PDB.get(slot.id) : null;
+  const before = { ord: S.ord, types: S.types, meterTypes: S.meterTypes, cur: S.cur, blds: S.blds };
+  if (!same.length) S.ord = ord;
+  S.cur = { ...S.cur, ...p };
+  if (!S.types.includes(p.type)) S.types = [...S.types, p.type];
+  const building = bldNameOf(p);
+  if (building && !S.blds.includes(building)) S.blds = [...S.blds, building];
+  S.meterTypes = S.meterTypes.slice();
+  rememberMeterType(p.meterType);
+  try {
+    await persist({ row: [index, rec], photos });
+  } catch (e) {
+    Object.assign(S, before);
+    if (!(e instanceof StaleState) || !retry) throw e;
+    // Повторно проверяем дубли и свободные места на актуальных данных.
+    await loadProject();
+    S.cur = { ...S.cur, ...p };
+    renderHeader();
+    if (slot && S.recs.find(x => x.id === slot.id)?.num !== '') {
+      renderInput();
+      throw new StaleState();
+    }
+    return storeReading(advance, draft, false);
   }
-  let photoMsg = '';
-  if (pending) {
-    try { await PDB.put(rec.id, await stampPhoto(pending.blob, rec)); rec.photo = 1; photoMsg = ' + фото'; }
-    catch (e) { S = beforeState; toast('Запись и фото не сохранены: ' + e.message + '. Повторите сохранение.', 6000); return; }
-  }
-  Object.assign(S.cur, p);
-  if (!save()) {
-    S = beforeState;
-    if (pending && !(before && before.photo)) PDB.del(rec.id).catch(() => { });
-    return;
-  }
+  S.recs[index] = rec;
+  renderHeader();
   setPending(null);
   $('inNum').value = ''; delete $('inNum').dataset.src; $('numMsg').innerHTML = '';
-  const savedId = rec.id;
-  toastUndo(`Сохранено: ${placeLabel(p)} — ${num}${photoMsg}`, () => {
-    const r = S.recs.find(x => x.id === savedId);
-    if (!r) return;
-    if (before) Object.assign(r, before); else S.recs = S.recs.filter(x => x.id !== savedId);
-    if (r.photo && !(before && before.photo)) { delete r.photo; PDB.del(savedId).catch(() => { }); }
-    S.cur = { ...p };
-    save(); renderInput();
-    $('inNum').value = num; checkNumField();
+  const savedText = SC.on ? `Сохранено · ${p.name} · ${num}` : `Сохранено: ${placeLabel(p)} — ${num}${photo ? ' + фото' : ''}`;
+  toastUndo(savedText, async () => {
+    if (S.recs[index] !== rec) return;
+    const updated = S.recs.slice();
+    if (slot) updated[index] = slot; else updated.splice(index, 1);
+    const undo = { all: updated, remove: photo && rec.id, photos: previous && [[rec.id, previous]] };
+    if (!await save(undo)) return;
+    S.recs = updated; S.cur = { ...p };
+    savePrefs(); renderHeader(); renderInput();
+    if (SC.on && !SC.target) { SC.ignore = null; retryScan(); }
+    else { $('inNum').value = num; checkNumField(); }
     toast('Запись отменена — можно пересканировать');
   });
   if (advance) {
     const hasEmpty = S.recs.some(r => r.res === p.res && !r.num);
     if (hasEmpty) {
       const leftHere = S.recs.some(r => !r.num && placeKey(r) === k && matchesSlot(r, p));
-      if (leftHere) { toast('В этом месте есть ещё пустой счётчик'); renderInput(); return; }
-      jumpEmpty(1); return;
+      if (leftHere) { toast('В этом месте есть ещё пустой счётчик'); renderInput(); return true; }
+      jumpEmpty(1); return true;
     }
     stepName(1);
   }
   renderInput();
+  return true;
 }
 
 /* ---------------- СПИСОК ---------------- */
@@ -628,12 +742,21 @@ async function renderEditPhoto(r) {
   box.innerHTML = `<img src="${editPhotoUrl}" data-view="1" alt="Фото"><div class="pn">${esc(photoBase(r))}.jpg</div>`;
 }
 async function editTakePhoto(file) {
-  const r = S.recs.find(x => x.id === editId); if (!r) return;
+  const r = S.recs.find(x => x.id === editId);
+  if (!r || $('ePhotoBtn').disabled) return;
+  $('ePhotoBtn').disabled = true;
   try {
     const bmp = await createImageBitmap(file);
     const blob = await stampPhoto(await toJpeg(bmp, bmp.width, bmp.height), r);
-    await PDB.put(r.id, blob); r.photo = 1; save(); renderEditPhoto(r); toast('Фото сохранено');
-  } catch (e) { toast('Фото не сохранено: ' + e.message, 4000); }
+    const index = S.recs.indexOf(r);
+    if (index < 0 || !$('dlgEdit').open || editId !== r.id) throw new Error('Откройте запись повторно');
+    const changed = { ...r, photo: 1 };
+    await persist({ row: [index, changed], photos: [[r.id, blob]] });
+    r.photo = 1;
+    if (editId === r.id) await renderEditPhoto(r);
+    toast('Фото сохранено');
+  } catch (e) { toast('Фото не сохранено: ' + e.message, 7000); }
+  finally { $('ePhotoBtn').disabled = false; }
 }
 let editShot = null; // новый кадр после пересканирования из окна правки
 function editDraft() {
@@ -649,19 +772,25 @@ function checkEditNum() {
 function rerender() { if (curView === 'list') renderList(); else renderInput(); }
 /* удаление / очистка — сразу, с возможностью отменить */
 async function removeRec(r, clearOnly) {
-  const blob = r.photo ? await PDB.get(r.id).catch(() => null) : null;
-  const beforeState = JSON.parse(JSON.stringify(S));
-  const snap = Object.assign({}, r), idx = S.recs.indexOf(r);
-  if (clearOnly) { r.num = ''; r.src = ''; r.ts = 0; delete r.photo; }
-  else S.recs.splice(idx, 1);
-  if (!save()) { S = beforeState; return; }
-  if (snap.photo) PDB.del(r.id).catch(() => { });
-  rerender();
-  toastUndo(`${clearOnly ? 'Номер очищен' : 'Удалено'}: ${snap.res}, ${placeLabel(snap)} ${snap.num || ''}`, async () => {
-    if (clearOnly) Object.assign(S.recs.find(x => x.id === snap.id) || {}, snap);
-    else S.recs.splice(Math.min(idx, S.recs.length), 0, snap);
-    if (blob) await PDB.put(snap.id, blob).catch(() => { });
-    save(); rerender(); toast('Восстановлено');
+  let blob;
+  try { if (r.photo) blob = await PDB.get(r.id); }
+  catch (e) { toast('Не удалось прочитать фото: ' + e.message); return; }
+  const idx = S.recs.indexOf(r);
+  if (idx < 0) return;
+  const updated = S.recs.slice();
+  if (clearOnly) {
+    updated[idx] = { ...r, num: '', src: '', ts: 0 };
+    delete updated[idx].photo;
+  } else updated.splice(idx, 1);
+  if (!await save({ all: updated, remove: r.id })) return;
+  S.recs = updated;
+  renderHeader(); rerender();
+  toastUndo(`${clearOnly ? 'Номер очищен' : 'Удалено'}: ${r.res}, ${placeLabel(r)} ${r.num || ''}`, async () => {
+    const restored = S.recs.slice();
+    restored.splice(idx, clearOnly ? 1 : 0, r);
+    if (!await save({ all: restored, photos: blob && [[r.id, blob]] })) return;
+    S.recs = restored;
+    renderHeader(); rerender(); toast('Восстановлено');
   });
 }
 async function closeEdit() {
@@ -675,11 +804,7 @@ async function closeEdit() {
     await removeRec(r, true); return;
   } else if (rv === 'ok') {
     const beforeState = JSON.parse(JSON.stringify(S)), draft = editDraft();
-    let oldPhoto = null;
-    if (shot && r.photo) {
-      try { oldPhoto = await PDB.get(r.id); }
-      catch (e) { reopenEdit({ id: r.id, draft }, draft.num, shot); toast('Не удалось прочитать прежнее фото: ' + e.message, 6000); return; }
-    }
+
     const res = $('eRes').value;
     const num = normalizeNum($('eNum').value, res);
     const dup = num && S.recs.find(x => x.num === num && x.id !== r.id);
@@ -688,17 +813,21 @@ async function closeEdit() {
     const bn = $('eBld').value.trim(); if (bn && !S.blds.includes(bn)) S.blds.push(bn);
     Object.assign(r, { ...draft, type: draft.type.trim() || 'Квартира', name: padName(draft.name), num });
     rememberMeterType(r.meterType);
-    if (shot) {
-      const b = await shot.catch(() => null);
-      if (b) { try { await PDB.put(r.id, await stampPhoto(b, r)); r.photo = 1; } catch (e) { S = beforeState; reopenEdit({ id: r.id, draft }, num, shot); toast('Запись и фото не сохранены: ' + e.message, 6000); return; } }
-    }
-    if (!save()) {
-      S = beforeState;
+    try {
+      let photos;
       if (shot) {
-        try { if (oldPhoto) await PDB.put(r.id, oldPhoto); else await PDB.del(r.id); }
-        catch (e) { toast('Запись не сохранена. Не удалось восстановить прежнее фото: ' + e.message, 6000); }
+        const b = await shot;
+        if (!b) throw new Error('Снимок недоступен');
+        photos = [[r.id, await stampPhoto(b, r)]];
+        r.photo = 1;
       }
-      reopenEdit({ id: r.id, draft }, num, shot); return;
+      await persist({ row: [S.recs.indexOf(r), r], photos });
+      renderHeader();
+    } catch (e) {
+      S = beforeState;
+      reopenEdit({ id: r.id, draft }, num, shot);
+      toast('Запись и фото не сохранены: ' + e.message, 7000);
+      return;
     }
     toast('Исправлено: ' + placeLabel(r) + ' — ' + (num || 'без номера'));
   }
@@ -743,7 +872,7 @@ function readSettings() {
   S.types = lines($('sTypes').value); if (!S.types.length) S.types = DEF.types.slice();
   S.pad = parseInt($('sPad').value, 10) || 0; S.sort = $('sSort').value;
   S.ocrEngine = $('sEngine').value;
-  save();
+  return save();
 }
 const safeName = s => String(s || '').replace(/[\\/:*?"<>|№,]+/g, ' ').replace(/\s+/g, '_').replace(/^_|_$/g, '').slice(0, 50);
 function fileName(bname) {
@@ -923,14 +1052,19 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 /* фото записей recs → в папку dir архива, с говорящими именами */
+function uniqueName(raw, used) {
+  const base = raw.replace(/[. ]+$/g, '') || 'Без_строения';
+  let name = base, n = 1;
+  while (used.has(name.normalize().toLowerCase())) name = base + '_' + (++n);
+  used.add(name.normalize().toLowerCase());
+  return name;
+}
 async function addPhotos(dir, recs, used, progress, cnt) {
   for (const res of RES) {
     for (const r of sortRecs(recs.filter(x => x.res === res && x.photo))) {
       const b = await PDB.get(r.id);
       if (!b) throw new Error('Не найдено фото: ' + photoBase(r) + '.jpg. Восстановите фото или выгрузите Excel без фото.');
-      let base = photoBase(r); const k = used.get(base) || 0; used.set(base, k + 1);
-      if (k) base += '_' + (k + 1);
-      dir.file(base + '.jpg', b, { binary: true });
+      dir.file(uniqueName(photoBase(r), used) + '.jpg', b, { binary: true });
       cnt.n++; if (progress && cnt.n % 20 === 0) progress(cnt.n);
     }
   }
@@ -945,13 +1079,14 @@ async function buildExport(names, withPhotos, progress) {
     const p = parts[0];
     return { blob: await buildWorkbook(p.recs, p.b), name: xName(p.b), files: 1 };
   }
-  const zip = new JSZip(), cnt = { n: 0 };
+  const zip = new JSZip(), cnt = { n: 0 }, folders = new Set();
   for (const p of parts) {
     const xname = xName(p.b);
-    const dir = parts.length === 1 ? zip : zip.folder(safeName(p.b) || 'Без_строения');
+    const dir = parts.length === 1 ? zip : zip.folder(uniqueName(safeName(p.b), folders));
     dir.file(xname, await buildWorkbook(p.recs, p.b));
-    if (withPhotos) await addPhotos(dir.folder('Фото'), p.recs, new Map(), progress, cnt);
+    if (withPhotos) await addPhotos(dir.folder('Фото'), p.recs, new Set(), progress, cnt);
   }
+  if (Object.keys(zip.files).filter(path => path.endsWith('.xlsx')).length !== parts.length) throw new Error('Число книг в архиве не совпадает с числом строений');
   const zname = parts.length === 1 ? xName(parts[0].b) : fileName(parts.length + '_строения');
   const blob = await zip.generateAsync({ type: 'blob', compression: 'STORE', mimeType: 'application/zip' });
   return { blob, name: zname.replace(/\.xlsx$/, '.zip'), files: parts.length, photos: cnt.n };
@@ -965,7 +1100,8 @@ function renderExpBld() {
   $('expInfo').textContent = names.length > 1 ? 'Каждое строение (адрес / ЖК) выгружается отдельным Excel со своими фото.' : '';
 }
 async function doExport(share, withPhotos) {
-  readSettings();
+  await readSettings();
+  const exportRevision = revision;
   if (!S.recs.length) { toast('Нет записей для выгрузки'); return; }
   const sv = $('expBld').value, names = sv === '*' || sv == null ? buildingNames() : [sv];
   const scope = S.recs.filter(r => names.includes(bldNameOf(r)));
@@ -975,7 +1111,9 @@ async function doExport(share, withPhotos) {
   if ((empty || dups || noPhoto) && !await ask('Проверка перед выгрузкой', `${empty ? `Без номера: <b>${empty}</b><br>` : ''}${dups ? `Повторяющихся номеров: <b>${dups}</b><br>` : ''}${noPhoto ? `С номером, но без фото: <b>${noPhoto}</b><br>` : ''}<br>Выгрузить как есть?`, 'Выгрузить')) return;
   const msg = $('fileMsg'); msg.innerHTML = '<div class="msg">Формирую файл…</div>';
   try {
+    if (await PDB.version() !== exportRevision) throw new StaleState();
     const out = await buildExport(names, withPhotos, n => msg.innerHTML = `<div class="msg">Упаковываю фото… ${n}</div>`);
+    if (await PDB.version() !== exportRevision) throw new StaleState();
     const blob = out.blob, name = out.name;
     if (share) {
       const file = new File([blob], name, { type: blob.type });
@@ -1093,8 +1231,8 @@ async function doImport(file) {
     for (const r of data.recs) rememberMeterType(meterTypeOf(r));
     const firstEmpty = data.recs.find(r => !r.num) || data.recs[0];
     S.cur = { res: firstEmpty.res, bld: firstEmpty.bld, type: firstEmpty.type, name: firstEmpty.name, ...locationOf(firstEmpty), meterType: meterTypeOf(firstEmpty) };
-    if (!save()) { S = beforeState; msg.innerHTML = '<div class="msg bad">Файл не загружен: не удалось сохранить данные на телефоне. Прежние записи и фото сохранены.</div>'; return; }
-    if (!append && beforeState.recs.some(r => r.photo)) await PDB.clear().catch(() => { });
+    if (!await save({ all: S.recs, clearPhotos: !append })) { S = beforeState; msg.innerHTML = '<div class="msg bad">Файл не загружен. Прежние записи и фото сохранены. Проверьте свободное место и обновите страницу.</div>'; return; }
+    resetPhoto();
     renderFile();
     msg.innerHTML = `<div class="msg ok">Загружено ${data.recs.length} строк (${cnt}), с номерами: ${filled}.</div>`;
   } catch (e) {
@@ -1148,7 +1286,76 @@ const useText = () => S.scanMode !== 'code';
 const useCode = () => S.scanMode !== 'text';
 const liveScan = run => SC.on && SC.run === run && !SC.paused;
 
+// Одна форма для камеры и вкладки «Ввод». Обработчики полей и барабанов остаются на месте.
+function setScanPlaceVisible(visible) {
+  activeDrum?.close();
+  $('scanPlace').hidden = !visible;
+  $('scanPlaceToggle').setAttribute('aria-expanded', String(visible));
+  refreshScanPlace(curPlace());
+}
+function refreshScanPlace(place) {
+  $('scanPlaceTitle').textContent = $('scanPlace').hidden
+    ? [place.res, splitBld(place.bld).sec && 'сек. ' + splitBld(place.bld).sec, placeLabel(place)].filter(Boolean).join(' · ')
+    : 'Место установки';
+  if (place.res === SC.res) return;
+  SC.res = place.res;
+  SC.ignore = null;
+  // Маска, кандидаты и снимок предыдущего ресурса больше не подходят.
+  if (SC.track || SC.mode === 'flash') retryScan();
+}
+function setQuickScan(enabled) {
+  activeDrum?.close();
+  $('scan').classList.toggle('quick', enabled);
+  $('scan').classList.remove('result');
+  $('scanAccept').textContent = enabled ? 'Во «Ввод»' : 'Принять';
+  if (enabled) {
+    $('scanPlace').append($('placeCard'));
+    $('scanSave').append($('saveRow'));
+    $('scanLive').append($('toast'));
+    setScanPlaceVisible(true);
+    $('scanPlace').scrollTop = 0;
+  } else if ($('scanPlace').contains($('placeCard'))) {
+    $('v-input').querySelector('.view-heading').after($('placeCard'));
+    $('photoBox').after($('saveRow'));
+    document.body.append($('toast'));
+    $('scanPlace').hidden = false;
+  }
+  updateSaveButtons();
+}
+function setCameraActive(active) {
+  document.body.classList.toggle('camera-open', active);
+  document.querySelectorAll('body > header, body > main, body > nav').forEach(el => { el.inert = active; });
+}
+function saveScan(advance) {
+  if (!SC.paused || !SC.shot || SC.target || savingReading) return;
+  activeDrum?.close();
+  const place = curPlace(), session = SC.session;
+  const num = normalizeNum($('scanResNum').value, place.res);
+  if (!num) { $('scanResNum').focus(); return; }
+  const shot = SC.shot;
+  const source = SC.lastSrc;
+  const original = SC.detected;
+  savingReading = (async () => {
+    const photo = await shot;
+    if (!SC.on || session !== SC.session) return;
+    if (!photo?.size) throw new Error('Нет кадра. Нажмите «Ещё раз».');
+    const saved = await storeReading(advance, { place, num, photo, src: source });
+    if (!saved || session !== SC.session) return;
+    // Пока монтажник переводит телефон, не брать тот же номер повторно.
+    SC.ignore = { numbers: [original, num], until: Date.now() + 2500 };
+    retryScan();
+  })().catch(e => {
+    toast('Запись и фото не сохранены: ' + e.message, 6500);
+  }).finally(() => {
+    savingReading = null;
+    updateSaveButtons();
+  });
+  updateSaveButtons();
+  return savingReading;
+}
+
 async function openScanner(target, mode = 'normal') {
+  if (SC.on || savingReading || photoBusy) return;
   prepareScanAudio();
   stopScanAudio();
   const session = ++SC.session;
@@ -1156,11 +1363,16 @@ async function openScanner(target, mode = 'normal') {
   if (!SC.target) syncCur();
   const pl = SC.target ? SC.target.draft : S.cur;
   SC.res = pl.res; SC.mode = mode; SC.on = true; SC.paused = false; SC.hist = []; SC.shot = null;
+  SC.ignore = null; SC.processing = false; SC.native = false;
+  $('scanNativePhoto').disabled = false;
   SC.capture = null;
   SC.trackControls = Promise.resolve();
   $('scanTorch').hidden = $('scanZoom').hidden = $('scanFlash').hidden = $('scanNativePhoto').hidden = true;
   $('scanModes').hidden = mode === 'flash';
   $('scan').classList.add('on');
+  setQuickScan(!SC.target);
+  setCameraActive(true);
+  $('scanClose').focus({ preventScroll: true });
   $('scanRes').classList.remove('on');
   $('scanTitle').textContent = `${SC.target ? 'Исправление · ' : ''}${SC.res}, ${placeLabel(pl)} · ${maskOf(SC.res) ? 'формат ' + maskHint(maskOf(SC.res)) : ''}`;
   $('scanRaw').textContent = '';
@@ -1196,6 +1408,8 @@ async function openScanner(target, mode = 'normal') {
 }
 function setFrameShape() {
   const f = $('frame');
+  $('scan').classList.toggle('code', S.scanMode === 'code');
+  if (!SC.target) { f.style.top = ''; f.style.height = ''; return; }
   if (S.scanMode === 'code') { f.style.top = '22%'; f.style.height = '36%'; }
   else { f.style.top = '32%'; f.style.height = '16%'; }
 }
@@ -1273,8 +1487,7 @@ async function takeFlashPhoto() {
     return;
   }
   if (session !== SC.session) return;
-  closeScanner();
-  await recognizePhoto(photo);
+  await recognizeScanPhoto(photo);
 }
 function stopStream() {
   if (SC.stream) SC.stream.getTracks().forEach(t => t.stop());
@@ -1283,21 +1496,35 @@ function stopStream() {
 function closeScanner() {
   stopScanAudio();
   SC.on = false; SC.session++; SC.run++; SC.capture = null;
+  SC.native = false; SC.processing = false; SC.shot = null; SC.paused = false;
+  setQuickScan(false);
+  setCameraActive(false);
   clearTimeout(SC.ocrTimer); clearTimeout(SC.codeTimer);
   stopStream(); $('scan').classList.remove('on'); $('frame').classList.remove('hit');
 }
+// У каждого цикла распознавания свой буфер. Пока ждём ответ, видео уже может
+// показывать другой счётчик. В JPEG должен попасть именно обработанный кадр.
+function snapshotFrame(frame) {
+  const v = $('video');
+  if (v.readyState < 2 || !v.videoWidth || !v.videoHeight) return false;
+  if (frame.width !== v.videoWidth) frame.width = v.videoWidth;
+  if (frame.height !== v.videoHeight) frame.height = v.videoHeight;
+  frame.getContext('2d').drawImage(v, 0, 0);
+  return true;
+}
 /* вырезаем область рамки из кадра и усиливаем контраст */
 /* ey > 1 — захват выше рамки (для наклонённой строки, которая выходит за рамку по высоте) */
-function grabCrop(stretch = true, targetH = 240, maxW = 2000, ey = 1) {
+function grabCrop(frame, stretch = true, targetH = 240, maxW = 2000, ey = 1) {
+  if (!snapshotFrame(frame)) return null;
   const v = $('video'), f = $('frame');
-  const vw = v.videoWidth, vh = v.videoHeight; if (!vw) return null;
+  const vw = frame.width, vh = frame.height;
   const vr = v.getBoundingClientRect(), fr = f.getBoundingClientRect();
   const sc = Math.max(vr.width / vw, vr.height / vh);
   const ox = (vr.width - vw * sc) / 2, oy = (vr.height - vh * sc) / 2;
   let sx = (fr.left - vr.left - ox) / sc, sy = (fr.top - vr.top - oy) / sc, sw = fr.width / sc, sh = fr.height / sc;
   if (ey > 1) { sy -= sh * (ey - 1) / 2; sh *= ey; }
   sx = Math.max(0, sx); sy = Math.max(0, sy); sw = Math.min(vw - sx, sw); sh = Math.min(vh - sy, sh);
-  return preprocess(v, sx, sy, sw, sh, targetH, maxW, stretch);
+  return preprocess(frame, sx, sy, sw, sh, targetH, maxW, stretch);
 }
 /* мелкий шрифт номера надо увеличивать в 4–6 раз: при ×3 OCR путает 9 и 8 */
 function preprocess(src, sx, sy, sw, sh, targetH, maxW = 2000, stretch = true) {
@@ -1342,17 +1569,18 @@ function paddleHits(r, res) {
 }
 async function startPaddleLoop(run) {
   ocrStatus('Наведите рамку на номер счётчика');
+  const frame = document.createElement('canvas');
   let n = 0, miss = 0;
   const tick = async () => {
     if (!liveScan(run) || !useText()) return;
     // если номер долго не находится — пробуем выпрямить наклонённую строку (±8°), захватив область выше рамки
     const deg = miss >= 3 ? [0, -8, 8][n++ % 3] : 0;
-    let cv = deg ? grabCrop(false, 480, 1600, 2.6) : grabCrop(false, 240, 1600);
+    let cv = deg ? grabCrop(frame, false, 480, 1600, 2.6) : grabCrop(frame, false, 240, 1600);
     if (cv) {
       if (deg) cv = rotCanvas(cv, deg);
       try {
         const r = await PaddleOCR.read(cv, { maxSide: 960, maxLines: 8 });
-        if (liveScan(run)) { const hit = onOcrText(r.text, paddleHits(r, SC.res)); miss = hit ? 0 : miss + 1; }
+        if (liveScan(run)) { const hit = onOcrText(r.text, paddleHits(r, SC.res), frame); miss = hit ? 0 : miss + 1; }
       } catch (e) {
         console.warn('paddle', e); paddleFailed = true;
         if (liveScan(run)) startOcrLoop(run);
@@ -1388,16 +1616,17 @@ async function startOcrLoop(run) {
   }
   if (!liveScan(run)) return;
   ocrStatus('Наведите рамку на номер счётчика');
+  const frame = document.createElement('canvas');
   let n = 0;
   const tick = async () => {
     if (!liveScan(run) || !useText()) return;
-    const cv = grabCrop();
+    const cv = grabCrop(frame);
     if (cv) {
       try {
         // кадры по очереди: «только цифры» и «весь текст» — второй лучше разделяет «№», подписи и номер
         await setWhitelist(w, (n++ % 2) === 0);
         const { data } = await w.recognize(cv);
-        if (liveScan(run)) onOcrText(data.text || '');
+        if (liveScan(run)) onOcrText(data.text || '', 0, frame);
       } catch (e) { console.warn(e); }
     }
     if (liveScan(run)) SC.ocrTimer = setTimeout(tick, 80);
@@ -1406,15 +1635,15 @@ async function startOcrLoop(run) {
 }
 /* conf — уверенность модели по строке с номером (PaddleOCR); при ≥0.95 хватает одного кадра,
    иначе номер должен совпасть в двух кадрах */
-function onOcrText(text, conf = 0) {
+function onOcrText(text, conf = 0, frame = null) {
   const ex = extractNums(text, SC.res);
   $('scanRaw').textContent = text.replace(/\s+/g, ' ').trim().slice(0, 60);
   SC.hist.push(ex.hits); if (SC.hist.length > 6) SC.hist.shift();
-  if (conf >= 0.95 && ex.hits.length === 1) { showResult(ex.hits[0], `Распознано по цифрам (${Math.round(conf * 100)}%)`, ex.all); return true; }
+  if (conf >= 0.95 && ex.hits.length === 1) { showResult(ex.hits[0], `Распознано по цифрам (${Math.round(conf * 100)}%)`, ex.all, null, frame); return true; }
   const counts = new Map();
   for (const fr of SC.hist) for (const h of fr) counts.set(h, (counts.get(h) || 0) + 1);
-  const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
-  if (best && best[1] >= 2) showResult(best[0], 'Распознано по цифрам', ex.all);
+  const best = [...counts.entries()].filter(([num]) => ex.hits.includes(num)).sort((a, b) => b[1] - a[1])[0];
+  if (best && best[1] >= 2) showResult(best[0], 'Распознано по цифрам', ex.all, null, frame);
   else if (ex.hits.length) { $('frame').classList.add('hit'); ocrStatus('Держите ровно… ' + ex.hits[0]); }
   else { $('frame').classList.remove('hit'); ocrStatus(ex.all.length ? 'Видно: ' + ex.all.slice(0, 3).join(', ') + ' — не по формату' : 'Наведите рамку на номер счётчика'); }
   return ex.hits.length > 0;
@@ -1428,16 +1657,17 @@ async function startCodeLoop(run, startText) {
     else { finishScanAudio(run, false); ocrStatus('Штрихкоды на этом устройстве не поддерживаются'); }
     return;
   }
+  const frame = document.createElement('canvas');
   let n = 0;
   const tick = async () => {
     if (!liveScan(run) || !useCode()) return;
     const v = $('video');
-    if (v.videoWidth) {
+    if (snapshotFrame(frame)) {
       try {
         // через кадр — весь кадр и увеличенный центр (QR на Пульсаре мелкий, ~1 см)
-        const src = (n++ % 2) ? centerCrop(v) : v;
+        const src = (n++ % 2) ? centerCrop(v, frame) : frame;
         const codes = await bd.detect(src);
-        if (liveScan(run) && codes && codes.length) onCodes(codes);
+        if (liveScan(run) && codes && codes.length) onCodes(codes, frame);
       } catch (e) { console.warn(e); }
     }
     if (!liveScan(run)) return;
@@ -1447,56 +1677,80 @@ async function startCodeLoop(run, startText) {
   };
   tick();
 }
-/* видимая середина кадра (60% ширины экрана), увеличенная ×2 */
-function centerCrop(v) {
-  const vw = v.videoWidth, vh = v.videoHeight, vr = v.getBoundingClientRect();
+/* Крупный план вокруг рамки с учётом положения полупрозрачных панелей. */
+function centerCrop(v, frame) {
+  const vw = frame.width, vh = frame.height, vr = v.getBoundingClientRect();
   const sc = Math.max(vr.width / vw, vr.height / vh);
-  const side = Math.min(vr.width, vr.height) * 0.6 / sc;
+  const fr = $('frame').getBoundingClientRect();
+  const side = Math.min(fr.width * .8, fr.height * 2, vr.height, vr.width) / sc;
+  const x = (vw - side) / 2 + (fr.left + fr.width / 2 - vr.left - vr.width / 2) / sc;
+  const y = (vh - side) / 2 + (fr.top + fr.height / 2 - vr.top - vr.height / 2) / sc;
   const c = centerCrop.c || (centerCrop.c = document.createElement('canvas'));
   const out = Math.min(1400, Math.round(side * 2));
   c.width = c.height = out;
-  c.getContext('2d').drawImage(v, (vw - side) / 2, (vh - side) / 2 + vh * 0.0, side, side, 0, 0, out, out);
+  c.getContext('2d').drawImage(frame, Math.max(0, Math.min(vw - side, x)), Math.max(0, Math.min(vh - side, y)), side, side, 0, 0, out, out);
   return c;
 }
 const codeName = f => /qr/.test(f) ? 'QR-код' : /matrix/.test(f) ? 'DataMatrix' : 'Штрихкод';
-function onCodes(codes) {
+function onCodes(codes, frame) {
   for (const c of codes) {
     const raw = String(c.rawValue || '');
     const ex = extractNums(raw, SC.res);
-    if (ex.hits.length) return showResult(ex.hits[0], `${codeName(c.format)}: ${raw.slice(0, 40)}`, ex.all);
+    if (ex.hits.length) return showResult(ex.hits[0], `${codeName(c.format)}: ${raw.slice(0, 40)}`, ex.all, null, frame);
   }
   // код содержит «чистый» номер, но не по маске (другой тип счётчика) — показываем, монтажник решит сам
   const clean = codes.map(c => String(c.rawValue || '').trim()).find(r => /^[\d_\-]{6,20}$/.test(r));
-  if (clean) return showResult(normalizeNum(clean, SC.res), `${codeName(codes[0].format)}: ${clean} — не по формату ${maskHint(maskOf(SC.res))}`, []);
+  if (clean) return showResult(normalizeNum(clean, SC.res), `${codeName(codes[0].format)}: ${clean} — не по формату ${maskHint(maskOf(SC.res))}`, [], null, frame);
   if (S.scanMode === 'code') {
     const raw = String(codes[0].rawValue || '').trim();
     const ex = extractNums(raw, SC.res);
-    showResult(ex.all.sort((a, b) => b.length - a.length)[0] || raw, `${codeName(codes[0].format)}: ${raw.slice(0, 40)} — не по формату`, ex.all);
+    showResult(ex.all.sort((a, b) => b.length - a.length)[0] || raw, `${codeName(codes[0].format)}: ${raw.slice(0, 40)} — не по формату`, ex.all, null, frame);
   }
 }
-function showResult(num, src, all) {
+function showResult(num, src, all, capturedPhoto = null, frame = null) {
+  if (!SC.on || SC.paused) return;
+  if (!capturedPhoto && SC.ignore && Date.now() < SC.ignore.until && SC.ignore.numbers.includes(num)) {
+    ocrStatus('Наведите камеру на следующий счётчик');
+    return;
+  }
   SC.paused = true; clearTimeout(SC.ocrTimer); clearTimeout(SC.codeTimer);
   finishScanAudio(SC.run, true);
   try { navigator.vibrate?.(80); } catch { }
   const v = $('video');
-  SC.shot = v.videoWidth ? toJpeg(v, v.videoWidth, v.videoHeight) : null; // кадр счётчика в момент распознавания
+  SC.shot = capturedPhoto ? Promise.resolve(capturedPhoto)
+    : toJpeg(frame || v, frame?.width || v.videoWidth, frame?.height || v.videoHeight).catch(() => null);
+  SC.detected = num;
   $('frame').classList.add('hit');
   $('scanResSrc').textContent = src;
   $('scanResNum').value = num;
   const m = maskOf(SC.res);
   const alts = [...new Set((all || []).map(d => applyMask(d, m)))].filter(x => x !== num).slice(0, 6);
   $('scanCands').innerHTML = alts.map(a => `<button type="button">${esc(a)}</button>`).join('');
-  const dup = S.recs.find(r => r.num === num);
+  const dup = num && S.recs.find(r => r.num === num);
   ocrStatus(dup ? `⚠ Уже записан: ${dup.res}, ${placeLabel(dup)}` : '');
   $('scanRes').classList.add('on');
-  SC.lastSrc = /QR/.test(src) ? 'QR' : /Штрих|DataMatrix/.test(src) ? 'штрихкод' : 'камера';
+  $('scan').classList.add('result');
+  $('scan').querySelector('.bottom').scrollTop = 0;
+  updateSaveButtons();
+  SC.lastSrc = capturedPhoto ? 'фото' : /QR/.test(src) ? 'QR' : /Штрих|DataMatrix/.test(src) ? 'штрихкод' : 'камера';
 }
 function retryScan() {
-  if (!SC.track || SC.mode === 'flash') return;
+  if (!SC.on) return;
   const run = ++SC.run;
-  startScanAudio(run);
-  SC.paused = false; SC.hist = [];
+  SC.paused = false; SC.hist = []; SC.shot = null; SC.detected = '';
+  $('scan').classList.remove('result');
+  $('scanResNum').value = ''; $('scanCands').replaceChildren(); $('scanRaw').textContent = '';
   $('scanRes').classList.remove('on'); $('frame').classList.remove('hit');
+  updateSaveButtons();
+  if (SC.mode === 'flash') {
+    if (SC.capture) {
+      $('scanFlash').disabled = false;
+      ocrStatus('Наведите рамку на номер и нажмите «Снять со вспышкой»');
+    } else offerNativeCamera();
+    return;
+  }
+  if (!SC.track) return;
+  startScanAudio(run);
   ocrStatus('Наведите рамку на номер счётчика');
   if (useCode()) startCodeLoop(run, useText());
   else startOcrLoop(run);
@@ -1507,15 +1761,25 @@ function cancelScanner() {
   if (t) reopenEdit(t, null, null);
 }
 async function acceptScan() {
+  if (!SC.on || !SC.paused || SC.processing || savingReading) return;
   const v = $('scanResNum').value.trim();
-  const shot = SC.shot; SC.shot = null;
+  const shot = SC.shot, session = SC.session;
+  SC.processing = true;
+  updateSaveButtons();
+  const photo = await Promise.resolve(shot).catch(() => null);
+  if (!SC.on || session !== SC.session) return;
+  SC.processing = false;
+  updateSaveButtons();
+  if (shot !== SC.shot) return;
+  if (!photo?.size) { toast('Нет кадра. Нажмите «Ещё раз».'); return; }
   const t = SC.target; SC.target = null;
   closeScanner();
-  if (t) { reopenEdit(t, v, shot); return; }
+  if (t) { reopenEdit(t, v, Promise.resolve(photo)); return; }
+  resetPhoto();
   $('inNum').value = normalizeNum(v, S.cur.res);
   $('inNum').dataset.src = SC.lastSrc || 'камера';
   checkNumField();
-  if (shot) { const b = await shot.catch(() => null); if (b) setPending(b); } else renderPending();
+  setPending(photo);
 }
 let wlState = true;
 async function setWhitelist(w, digitsOnly, psm) {
@@ -1537,28 +1801,74 @@ async function detectCodes(bd, src, res) {
   return { found, all, codes };
 }
 /* распознавание с фотографии (запасной вариант, если живая камера недоступна) */
-async function recognizePhoto(file) {
+let photoRun = 0, photoBusy = false;
+function updateSaveButtons() {
+  const busy = photoBusy || !!savingReading || !!SC.processing;
+  const quick = SC.on && !SC.target;
+  const ready = SC.paused && SC.shot && $('scanResNum').value.trim();
+  $('btnSaveSame').disabled = $('btnSaveNext').disabled = busy || (quick && !ready);
+  $('scanPlace').inert = !!savingReading || SC.processing;
+  $('scanRes').inert = !!savingReading || !!SC.processing;
+  $('scanClose').disabled = quick && !!savingReading;
+  $('inNum').readOnly = busy;
+  $('btnPhoto').disabled = !!savingReading;
+  $('btnScan').disabled = busy;
+}
+function resetPhoto() {
+  ++photoRun; photoBusy = false;
+  setPending(null);
+  $('inNum').value = ''; delete $('inNum').dataset.src;
+  $('numMsg').innerHTML = '';
+  updateSaveButtons();
+}
+async function recognizeScanPhoto(file) {
+  if (!SC.on || SC.processing) return;
+  const session = SC.session;
+  SC.processing = true;
+  $('scanFlash').disabled = $('scanNativePhoto').disabled = true;
+  updateSaveButtons();
+  try { await recognizePhoto(file, session); }
+  finally {
+    if (SC.session === session) {
+      SC.processing = false;
+      $('scanFlash').disabled = $('scanNativePhoto').disabled = false;
+      updateSaveButtons();
+    }
+  }
+}
+async function recognizePhoto(file, session = null) {
+  if (savingReading) return;
+  const inCamera = session !== null;
+  if (!inCamera) { resetPhoto(); photoBusy = true; updateSaveButtons(); }
+  const run = photoRun;
+  const current = () => inCamera ? SC.on && SC.session === session : run === photoRun;
   const soundOwner = Symbol('photo');
   startScanAudio(soundOwner);
   let recognized = false;
-  const box = $('numMsg');
+  const box = $(inCamera ? 'scanStatus' : 'numMsg');
   box.innerHTML = '<div class="msg">Распознаю фото…</div>';
   try {
     const bmp = await createImageBitmap(file);
-    setPending(await toJpeg(bmp, bmp.width, bmp.height));
-    const res = S.cur.res;
+    const image = await toJpeg(bmp, bmp.width, bmp.height);
+    if (!current()) return;
+    if (!image) throw new Error('Файл изображения недоступен');
+    if (!inCamera) setPending(image);
+    const res = inCamera ? SC.res : S.cur.res;
     let found = [], all = [];
     const bd = await getBarcode();
     if (bd) { const r = await detectCodes(bd, bmp, res); found.push(...r.found); all.push(...r.all); }
+    if (!current()) return;
     if (!found.length && usePaddle()) {
       try {
-        await getPaddle(m => box.innerHTML = `<div class="msg">Загрузка распознавания (${esc(m.status)})… ${m.progress ? Math.round(m.progress * 100) + '%' : ''}</div>`);
+        await getPaddle(m => current() && (box.innerHTML = `<div class="msg">Загрузка распознавания (${esc(m.status)})… ${m.progress ? Math.round(m.progress * 100) + '%' : ''}</div>`));
+        if (!current()) return;
         box.innerHTML = '<div class="msg">Распознаю фото…</div>';
         const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
         const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
         c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
         for (const deg of [0, -7, 7]) { // наклонённый номер — повтор с поворотом
           const r = await PaddleOCR.read(deg ? rotCanvas(c, deg) : c, { maxSide: 1280, maxLines: 40 });
+          if (!current()) return;
           const ex = extractNums(r.text, res);
           all.push(...ex.all);
           if (!ex.hits.length) continue;
@@ -1571,10 +1881,10 @@ async function recognizePhoto(file) {
           found = ex.hits.sort((a, b) => (scores.get(b) || 0) - (scores.get(a) || 0));
           break;
         }
-      } catch (e) { console.warn('paddle', e); paddleFailed = true; }
+      } catch (e) { if (!current()) return; console.warn('paddle', e); paddleFailed = true; }
     }
     if (!found.length) { // запасной модуль
-    const w = await getOcr(m => box.innerHTML = `<div class="msg">Загрузка распознавания… ${m.progress ? Math.round(m.progress * 100) + '%' : ''}</div>`);
+    const w = await getOcr(m => current() && (box.innerHTML = `<div class="msg">Загрузка распознавания… ${m.progress ? Math.round(m.progress * 100) + '%' : ''}</div>`));
     // весь снимок, без ограничения «только цифры»: так OCR находит строку «№ 20_3969714» среди надписей
     const k = Math.min(2400 / Math.max(bmp.width, bmp.height), 6);
     await setWhitelist(w, false, '11');
@@ -1587,8 +1897,14 @@ async function recognizePhoto(file) {
       }
     } finally { await setWhitelist(w, true, '6'); }
     }
+    if (!current()) return;
     found = [...new Set(found)];
     const m = maskOf(res);
+    if (inCamera) {
+      recognized = found.length > 0;
+      showResult(found[0] || '', recognized ? 'Распознано по фото' : 'Введите номер вручную или переснимите', all, image);
+      return;
+    }
     const alts = [...new Set(all.map(d => applyMask(d, m)))].filter(x => !found.includes(x)).slice(0, 8);
     if (found.length) { $('inNum').value = found[0]; $('inNum').dataset.src = 'фото'; renderPending(); }
     const chips = [...found.slice(1), ...alts];
@@ -1597,8 +1913,11 @@ async function recognizePhoto(file) {
     if (found.length) { const keep = box.innerHTML; checkNumField(); box.innerHTML = keep + box.innerHTML; }
     recognized = found.length > 0;
   } catch (e) {
-    console.error(e); box.innerHTML = `<div class="msg bad">Ошибка распознавания: ${esc(e.message)}</div>`;
-  } finally { finishScanAudio(soundOwner, recognized); }
+    if (current()) { console.error(e); box.innerHTML = `<div class="msg bad">Ошибка распознавания: ${esc(e.message)}</div>`; }
+  } finally {
+    if (current() && !inCamera) { photoBusy = false; updateSaveButtons(); }
+    finishScanAudio(soundOwner, recognized);
+  }
 }
 
 /* ---------------- события ---------------- */
@@ -1812,12 +2131,91 @@ function bindCameraLaunch() {
     openScanner(null, modes[modeIndex]);
   };
 }
+// Копия v2 содержит JPEG в том же JSON. Прежние копии содержат только отметки о фото.
+function photoDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+async function backupProject() {
+  const button = $('btnBackup');
+  button.disabled = true;
+  try {
+    readSettings();
+    await pendingWrite;
+    const snapshot = await PDB.read();
+    if (snapshot.revision !== revision) throw new StaleState();
+    const parts = [JSON.stringify({ ...snapshot.state, backupVersion: 2 }).slice(0, -1), ',"images":['];
+    let n = 0;
+    for (const r of snapshot.state.recs) {
+      if (!r.photo) continue;
+      const image = await PDB.get(r.id);
+      if (!image) throw new Error('Нет снимка для ' + photoBase(r) + '. Проверьте запись.');
+      parts.push(new Blob([n++ ? ',' : '', JSON.stringify([r.id, await photoDataUrl(image)])]));
+    }
+    parts.push(']}');
+    if (await PDB.version() !== snapshot.revision) throw new StaleState();
+    download(new Blob(parts, { type: 'application/json' }), fileName().replace(/\.xlsx$/, '.json'));
+    toast('Копия подготовлена. Фотографий: ' + n);
+  } catch (e) { toast('Копия не создана: ' + e.message, 7000); }
+  finally { button.disabled = false; }
+}
+async function restoreProject(file) {
+  try {
+    const { images, backupVersion, ...data } = JSON.parse(await file.text());
+    if (backupVersion && backupVersion !== 2) throw new Error('Неизвестный формат копии');
+    const restored = normalizeState(data);
+    const photos = new Map(), ids = new Set();
+    if (backupVersion === 2) {
+      if (!Array.isArray(images)) throw new Error('Отсутствует список фото');
+      for (const [id, url] of images) {
+        if (typeof url !== 'string' || !/^data:image\/jpeg;base64,/i.test(url) || photos.has(id)) throw new Error('Некорректная фотография');
+        const binary = atob(url.slice(url.indexOf(',') + 1));
+        const blob = new Blob([Uint8Array.from(binary, c => c.charCodeAt(0))], { type: 'image/jpeg' });
+        (await createImageBitmap(blob)).close();
+        photos.set(id, blob);
+      }
+    }
+    let missing = 0;
+    for (const r of restored.recs) {
+      if (!r.id || ids.has(r.id) || !RES.includes(r.res)) throw new Error('Повтор или ошибка в списке счётчиков');
+      ids.add(r.id);
+      if (!r.photo) continue;
+      if (backupVersion === 2) {
+        if (!photos.has(r.id)) throw new Error('В копии отсутствует снимок ' + photoBase(r));
+      } else {
+        const existing = await PDB.get(r.id);
+        if (existing) photos.set(r.id, existing);
+        else { delete r.photo; missing++; }
+      }
+    }
+    if (photos.size !== restored.recs.filter(r => r.photo).length) throw new Error('Фото не соответствуют списку');
+    const warning = missing ? `<br>В старой копии отсутствуют фото: ${missing}. Эти записи восстановятся без снимков.` : '';
+    if (!await ask('Восстановить?', `Текущие записи и фото будут заменены. В копии записей: ${restored.recs.length}, фото: ${photos.size}.${warning}`, 'Восстановить')) return;
+    const { recs, ...fields } = restored;
+    clearTimeout(prefsTimer); prefsTimer = null;
+    await pendingWrite;
+    revision = await PDB.commit(revision, fields, { all: recs, photos, clearPhotos: true });
+    S = restored;
+    resetPhoto(); renderHeader(); renderFile();
+    toast(missing ? 'Восстановлено. Отсутствует фото: ' + missing : 'Восстановлено', 5000);
+  } catch (e) { $('fileMsg').innerHTML = `<div class="msg bad">Восстановление отменено: ${esc(e.message)}</div>`; }
+}
+
 function bind() {
   document.addEventListener('click', e => {
     if (activeDrum && !activeDrum.column.contains(e.target)) activeDrum.close();
   });
   document.querySelectorAll('nav.tabs button').forEach(b => b.onclick = () => { if (curView === 'file') readSettings(); showView(b.dataset.v); });
-  $('resSeg').onclick = e => { const b = e.target.closest('button'); if (!b) return; S.cur.res = b.dataset.r; save(); renderInput(); };
+  $('resSeg').onclick = e => {
+    const b = e.target.closest('button');
+    if (!b || savingReading) return;
+    if (b.dataset.r !== S.cur.res && (pending || photoBusy)) resetPhoto();
+    S.cur.res = b.dataset.r; savePrefs(); renderInput();
+  };
   for (const [field, range] of Object.entries(locationRanges)) {
     bindLocationWheel($('in' + field), ...range);
     bindLocationWheel($('e' + field), ...range);
@@ -1838,7 +2236,7 @@ function bind() {
   $('nextEmpty').onclick = () => jumpEmpty(1);
   $('inNum').oninput = () => { $('inNum').dataset.src = 'ручной'; checkNumField(); renderPending(); };
   $('photoBox').onclick = e => {
-    if (e.target.id === 'photoDrop') setPending(null);
+    if (e.target.id === 'photoDrop') { if (photoBusy) resetPhoto(); else setPending(null); }
     else if (e.target.dataset.view && pending) viewPhoto(pending.url);
   };
   $('ePhoto').onclick = e => { if (e.target.dataset.view && editPhotoUrl) viewPhoto(editPhotoUrl); };
@@ -1861,12 +2259,17 @@ function bind() {
   $('recentTbl').onclick = e => { const tr = e.target.closest('tr[data-id]'); if (tr) openEdit(tr.dataset.id); };
   // сканер
   $('scanClose').onclick = cancelScanner;
-  $('scanRetry').onclick = retryScan;
+  $('scanPlaceToggle').onclick = () => setScanPlaceVisible($('scanPlace').hidden);
+  $('scanRetry').onclick = () => { SC.ignore = null; retryScan(); };
   $('scanAccept').onclick = acceptScan;
-  $('scanCands').onclick = e => { const b = e.target.closest('button'); if (b) $('scanResNum').value = b.textContent; };
+  $('scanResNum').oninput = updateSaveButtons;
+  $('scanCands').onclick = e => {
+    const b = e.target.closest('button');
+    if (b) { $('scanResNum').value = b.textContent; updateSaveButtons(); }
+  };
   $('scanModes').onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
-    S.scanMode = b.dataset.m; save();
+    S.scanMode = b.dataset.m; savePrefs();
     document.querySelectorAll('#scanModes button').forEach(x => x.classList.toggle('on', x === b));
     setFrameShape(); if (!SC.paused) retryScan();
   };
@@ -1876,11 +2279,17 @@ function bind() {
   };
   $('scanZoom').oninput = e => setTrackControls({ zoom: +e.target.value }).catch(() => {});
   $('scanFlash').onclick = takeFlashPhoto;
-  $('scanNativePhoto').onclick = () => { closeScanner(); $('btnPhoto').click(); };
+  $('scanNativePhoto').onclick = () => { SC.native = true; $('scanFile').click(); };
+  $('scanFile').oncancel = () => { SC.native = false; };
+  $('scanFile').onchange = e => {
+    const file = e.target.files[0]; e.target.value = '';
+    const requested = SC.native; SC.native = false;
+    if (file && requested && SC.on) recognizeScanPhoto(file);
+  };
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) return;
     stopScanAudio();
-    if (SC.on) cancelScanner();
+    if (SC.on && !SC.native) cancelScanner();
   });
   // список
   $('btnMeterTypes').onclick = () => saveMeterTypes();
@@ -1897,27 +2306,14 @@ function bind() {
   $('btnExportSave').onclick = () => doExport(false, !!S.recs.some(r => r.photo));
   $('btnImport').onclick = () => $('importInput').click();
   $('importInput').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) doImport(f); };
-  $('btnBackup').onclick = () => {
-    readSettings();
-    download(new Blob([JSON.stringify(S, null, 1)], { type: 'application/json' }), fileName().replace(/\.xlsx$/, '.json'));
-  };
+  $('btnBackup').onclick = backupProject;
   $('btnRestore').onclick = () => $('restoreInput').click();
-  $('restoreInput').onchange = async e => {
-    const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-    try {
-      const s = JSON.parse(await f.text());
-      if (!Array.isArray(s.recs)) throw new Error('это не резервная копия приложения');
-      if (!await ask('Восстановить?', `Текущие данные (${S.recs.length} записей) будут заменены копией (${s.recs.length} записей).`, 'Восстановить')) return;
-      const beforeState = S;
-      S = Object.assign(JSON.parse(JSON.stringify(DEF)), s);
-      S.cur = Object.assign({}, DEF.cur, S.cur);
-      S.meterTypes = normalizeMeterTypes([...(Array.isArray(S.meterTypes) ? S.meterTypes : []), ...S.recs.map(meterTypeOf)]);
-      if (!save()) { S = beforeState; return; }
-      renderFile(); toast('Восстановлено');
-    } catch (er) { $('fileMsg').innerHTML = `<div class="msg bad">Ошибка: ${esc(er.message)}</div>`; }
+  $('restoreInput').onchange = e => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (f) return restoreProject(f);
   };
-  $('btnLock').onclick = () => {
-    readSettings();
+  $('btnLock').onclick = async () => {
+    if (!await readSettings()) return;
     try { sessionStorage.removeItem('unlocked'); } catch (e) { }
     location.reload();
   };
@@ -1925,8 +2321,8 @@ function bind() {
     if (!await ask('Очистить всё?', `Будут удалены все <b>${S.recs.length}</b> записей. Настройки сохранятся.<br>Перед этим лучше выгрузить Excel.`, 'Удалить всё')) return;
     const beforeState = JSON.parse(JSON.stringify(S));
     S.recs = []; S.channels = []; S.ord = 0;
-    if (!save()) { S = beforeState; return; }
-    await PDB.clear().catch(() => { }); renderFile(); toast('Данные и фото очищены');
+    if (!await save({ all: [], clearPhotos: true })) { S = beforeState; return; }
+    resetPhoto(); renderFile(); toast('Данные и фото очищены');
   };
 }
 
@@ -1992,7 +2388,15 @@ function lockReducedMotion() {
   return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 }
 async function lockPause(ms) { if (ms > 0) await new Promise(resolve => setTimeout(resolve, ms)); }
-function unlock() {
+async function unlock() {
+  try { await loadProject(); }
+  catch (e) {
+    document.body.classList.remove('lock-leaving');
+    $('lockTitle').textContent = 'Не удалось открыть базу';
+    $('lockMsg').textContent = e.message + '. Проверьте хранилище и перезагрузите страницу.';
+    $('lockBtn').disabled = true;
+    return;
+  }
   document.body.classList.add('unlocked');
   try { sessionStorage.setItem('unlocked', PASS.hash); } catch (e) { }
   if (!started) { started = true; init(); }
