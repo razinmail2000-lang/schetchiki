@@ -2,7 +2,7 @@
 /* Сбор счётчиков — веб-приложение для монтажника.
    Данные хранятся в IndexedDB телефона; выгрузка — Excel (ExcelJS) в формате «Таблица счётчиков». */
 
-const APP_VER = '1.9.33';
+const APP_VER = '1.9.34';
 const PADDLE_READY = 'paddle-v6-small';
 const RES = ['Тепло', 'ГВС', 'ХВС', 'Электро'];
 const TABLE_NO = { 'Тепло': 1, 'ГВС': 2, 'ХВС': 3, 'Электро': 4 };
@@ -1393,6 +1393,7 @@ async function openScanner(target, mode = 'normal') {
   SC.track = stream.getVideoTracks()[0];
   const v = $('video'); v.srcObject = stream; await v.play().catch(() => { });
   if (session !== SC.session) return;
+  startScanPreview(v, session);
   const caps = setupTrackControls();
   if (mode === 'flash') {
     await setupFlash(session);
@@ -1489,7 +1490,55 @@ async function takeFlashPhoto() {
   if (session !== SC.session) return;
   await recognizeScanPhoto(photo);
 }
+// Видимая часть исходного кадра при заполнении всего экрана без растяжения.
+// Рамка, распознавание текста и QR используют то же преобразование.
+function cameraView(vw, vh) {
+  const box = $('scan').getBoundingClientRect();
+  const scale = Math.max(box.width / vw, box.height / vh);
+  const w = Math.min(vw, box.width / scale), h = Math.min(vh, box.height / scale);
+  return { box, scale, w, h, x: (vw - w) / 2, y: (vh - h) / 2 };
+}
+function startScanPreview(v, session) {
+  // На iOS встроенный видеослой иногда уменьшается внутри полноэкранного
+  // элемента. Выводим сам кадр поверх видео, сохраняя исходный поток для фото.
+  const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const canvas = $('scanPreview');
+  if (!appleMobile || !canvas) return;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) return;
+  const videoFrames = typeof v.requestVideoFrameCallback === 'function';
+  let ticket;
+  function draw() {
+    if (session !== SC.session || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return;
+    const { box, w, h, x, y, scale } = cameraView(v.videoWidth, v.videoHeight);
+    if (!box.width || !box.height) return;
+    // Ограничиваем только разрешение экрана. Фото и OCR остаются полноразмерными.
+    const density = Math.min(devicePixelRatio || 1, 2, 1 / scale);
+    const width = Math.round(box.width * density), height = Math.round(box.height * density);
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    ctx.drawImage(v, x, y, w, h, 0, 0, width, height);
+    canvas.hidden = false;
+  }
+  function next() {
+    if (session !== SC.session) return;
+    ticket = videoFrames ? v.requestVideoFrameCallback(next) : requestAnimationFrame(next);
+    draw();
+  }
+  const resize = new ResizeObserver(draw);
+  resize.observe($('scan'));
+  SC.stopPreview = () => {
+    resize.disconnect();
+    if (videoFrames) v.cancelVideoFrameCallback(ticket);
+    else cancelAnimationFrame(ticket);
+    canvas.hidden = true;
+    canvas.width = canvas.height = 0;
+  };
+  next();
+}
 function stopStream() {
+  SC.stopPreview?.(); SC.stopPreview = null;
   if (SC.stream) SC.stream.getTracks().forEach(t => t.stop());
   SC.stream = null; SC.track = null; $('video').srcObject = null;
 }
@@ -1516,12 +1565,10 @@ function snapshotFrame(frame) {
 /* ey > 1 — захват выше рамки (для наклонённой строки, которая выходит за рамку по высоте) */
 function grabCrop(frame, stretch = true, targetH = 240, maxW = 2000, ey = 1) {
   if (!snapshotFrame(frame)) return null;
-  const v = $('video'), f = $('frame');
   const vw = frame.width, vh = frame.height;
-  const vr = v.getBoundingClientRect(), fr = f.getBoundingClientRect();
-  const sc = Math.max(vr.width / vw, vr.height / vh);
-  const ox = (vr.width - vw * sc) / 2, oy = (vr.height - vh * sc) / 2;
-  let sx = (fr.left - vr.left - ox) / sc, sy = (fr.top - vr.top - oy) / sc, sw = fr.width / sc, sh = fr.height / sc;
+  const { box, scale, x, y } = cameraView(vw, vh), fr = $('frame').getBoundingClientRect();
+  let sx = x + (fr.left - box.left) / scale, sy = y + (fr.top - box.top) / scale;
+  let sw = fr.width / scale, sh = fr.height / scale;
   if (ey > 1) { sy -= sh * (ey - 1) / 2; sh *= ey; }
   sx = Math.max(0, sx); sy = Math.max(0, sy); sw = Math.min(vw - sx, sw); sh = Math.min(vh - sy, sh);
   return preprocess(frame, sx, sy, sw, sh, targetH, maxW, stretch);
@@ -1661,11 +1708,10 @@ async function startCodeLoop(run, startText) {
   let n = 0;
   const tick = async () => {
     if (!liveScan(run) || !useCode()) return;
-    const v = $('video');
     if (snapshotFrame(frame)) {
       try {
         // через кадр — весь кадр и увеличенный центр (QR на Пульсаре мелкий, ~1 см)
-        const src = (n++ % 2) ? centerCrop(v, frame) : frame;
+        const src = (n++ % 2) ? centerCrop(frame) : frame;
         const codes = await bd.detect(src);
         if (liveScan(run) && codes && codes.length) onCodes(codes, frame);
       } catch (e) { console.warn(e); }
@@ -1678,13 +1724,13 @@ async function startCodeLoop(run, startText) {
   tick();
 }
 /* Крупный план вокруг рамки с учётом положения полупрозрачных панелей. */
-function centerCrop(v, frame) {
-  const vw = frame.width, vh = frame.height, vr = v.getBoundingClientRect();
-  const sc = Math.max(vr.width / vw, vr.height / vh);
+function centerCrop(frame) {
+  const vw = frame.width, vh = frame.height;
+  const view = cameraView(vw, vh);
   const fr = $('frame').getBoundingClientRect();
-  const side = Math.min(fr.width * .8, fr.height * 2, vr.height, vr.width) / sc;
-  const x = (vw - side) / 2 + (fr.left + fr.width / 2 - vr.left - vr.width / 2) / sc;
-  const y = (vh - side) / 2 + (fr.top + fr.height / 2 - vr.top - vr.height / 2) / sc;
+  const side = Math.min(fr.width * .8, fr.height * 2, view.box.height, view.box.width) / view.scale;
+  const x = view.x + (fr.left + fr.width / 2 - view.box.left) / view.scale - side / 2;
+  const y = view.y + (fr.top + fr.height / 2 - view.box.top) / view.scale - side / 2;
   const c = centerCrop.c || (centerCrop.c = document.createElement('canvas'));
   const out = Math.min(1400, Math.round(side * 2));
   c.width = c.height = out;
