@@ -82,7 +82,8 @@ table.list tr{cursor:pointer}
 /* scanner */
 #scan{position:fixed;inset:0;z-index:20;background:#000;display:none;color:#fff}
 #scan.on{display:block}
-#scan video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#scan video,#scanPreview{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#scan video{object-fit:cover;object-position:center}
 #scan .frame{position:absolute;left:6%;right:6%;top:32%;height:16%;border:3px solid #ffd54a;border-radius:12px;box-shadow:0 0 0 9999px rgba(0,0,0,.45)}
 #scan .frame.hit{border-color:#5cff8a}
 #scan .top{position:absolute;left:0;right:0;top:0;padding:calc(12px + env(safe-area-inset-top)) 16px 12px;display:flex;gap:8px;align-items:center;background:linear-gradient(#000a,#0000)}
@@ -107,6 +108,9 @@ dialog{border:0;border-radius:14px;padding:0;max-width:min(520px,calc(100vw - 32
 dialog::backdrop{background:#0008}
 dialog .in{padding:16px}
 dialog h3{margin:0 0 8px;font-size:17px}
+#cText, #fileMsg, #numMsg, #eNumMsg, #scanStatus {overflow-wrap:anywhere}
+#fileMsg details {margin-top:12px}
+#fileMsg summary {cursor:pointer;padding:8px 0}
 .toast{position:fixed;left:16px;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:30;background:#222;color:#fff;border-radius:10px;padding:12px 14px;text-align:center;opacity:0;transform:translateY(10px);transition:.2s;pointer-events:none}
 .toast.on{opacity:1;transform:none}
 .toast.act{pointer-events:auto;display:flex;align-items:center;gap:10px;text-align:left}
@@ -498,7 +502,10 @@ nav.tabs button.on {color: #fff; font-weight: 700}
 body.camera-open {overflow: hidden}
 body.camera-open > :is(main, header, nav) {visibility: hidden}
 #scan.quick.on {
-  --edge: #eef7ff73;
+  /* Внутренняя светлая линия видна на тёмном фоне, серо-синяя — на светлом. */
+  --edge: #152f476e;
+  --rim: #ebf6ff99;
+  --camera-keyline: inset 0 0 0 1px var(--edge), inset 0 0 0 2px var(--rim);
   --scan-text: 0 1px 2px #000, 0 0 2px #000, 0 0 5px #0009;
   --pad: 11px;
   --tap: 42px;
@@ -511,7 +518,6 @@ body.camera-open > :is(main, header, nav) {visibility: hidden}
   overflow: hidden;
   isolation: isolate;
 }
-#scan.quick video {z-index: -1}
 #scan.quick :is(#scanHead,.bottom) {
   position: relative; inset: auto; z-index: 1;
   min-width: 0; min-height: 0; padding: var(--pad);
@@ -521,7 +527,7 @@ body.camera-open > :is(main, header, nav) {visibility: hidden}
 }
 #scan.quick :is(button,input,select) {text-shadow: var(--scan-text)}
 #scan.quick .field-steppers button[data-step]::before,
-#scan.quick .field-steppers button[data-step]::after {filter: drop-shadow(0 1px 2px #000b)}
+#scan.quick .field-steppers button[data-step]::after {filter: drop-shadow(0 0 1px #0e233a) drop-shadow(0 1px 1px #0e233a88)}
 #scan.quick #scanHead {display: flex; flex-direction: column; padding-top: 6px; max-height: 50dvh}
 #scan.quick #scanHead:has(#scanPlace[hidden]) {padding-bottom: 6px}
 #scan.quick .top {position: static; flex: none; padding: 0; background: none; gap: 6px}
@@ -568,7 +574,7 @@ body.camera-open > :is(main, header, nav) {visibility: hidden}
 #scan.quick .raw {display: none}
 #scan.quick .modes {margin: 0; background: transparent; padding: 3px; gap: 3px; border-radius: 13px}
 #scan.quick .modes button {color: #f0f7ff; background: none; padding: 4px; font-size: 14px; white-space: nowrap}
-#scan.quick .seg button.on, #scan.quick .modes button.on {background: #1565a12b; color: #fff; box-shadow: inset 0 0 0 1.5px #b0dcff, 0 1px 3px #0005}
+#scan.quick .seg button.on, #scan.quick .modes button.on {background: #1565a12b; color: #fff; box-shadow: inset 0 0 0 1.5px #105489ed, inset 0 0 0 2.5px #a5dbff}
 #scan.quick .zoom {padding: 0; min-height: 26px; accent-color: #bbdefb; margin: 5px 0 0}
 #scan.quick .bottom {overflow-y: auto; max-height: 38dvh; overscroll-behavior: contain}
 #scan.quick.result :is(.modes,.zoom,#scanFlash,#scanNativePhoto) {display: none}
@@ -580,8 +586,16 @@ body.unlocked #scan.quick .res {padding: 0; background: none}
 #scan.quick .res .row {margin-top: 5px !important}
 #scan.quick .res .row button {padding: 4px; min-height: 35px; background: transparent; color: #fff; font-size: 14px}
 #scan.quick #saveRow {margin-top: var(--gap) !important; gap: 7px}
-#scan.quick #saveRow button {border-radius: 12px; border: 1px solid #e8f4ffae; padding: 7px 5px; font-size: 15px; line-height: 1.22; min-height: 50px; color: white; background: transparent}
-#scan.quick #saveRow button.ok {background: #0752361f; border-color: #98f2cd; color: #e3fff4}
+#scan.quick #saveRow button {border-radius: 12px; border: 1px solid var(--edge); padding: 7px 5px; font-size: 15px; line-height: 1.22; min-height: 50px; color: white; background: transparent}
+#scan.quick #placeCard :is(input, select, .field-steppers button),
+#scan.quick #scanResNum, #scan.quick #saveRow button,
+#scan.quick .cands button {box-shadow: inset 0 0 0 1px var(--rim)}
+#scan.quick #saveRow button.ok {background: #0752361f; border-color: #075d4bc9; box-shadow: inset 0 0 0 1px #8df5c4; color: #e3fff4}
+#scan.quick .top button:not(#scanPlaceToggle):not(.on),
+#scan.quick .res .row button,
+#scan.quick :is(.seg, .modes) button:not(.on) {box-shadow: var(--camera-keyline)}
+#scan.quick #placeCard :is(input, select):focus,
+#scan.quick #scanResNum:focus {outline: 2px solid #65bbff; outline-offset: -2px}
 #scan.quick #saveRow button:disabled {opacity: .8}
 #scan.quick button:focus-visible {outline: 2px solid #c1e4ff; outline-offset: -2px}
 body.camera-open #scanLive .toast {position: absolute; width: min(100%, 370px); top: 4px; bottom: auto; padding: 4px 5px 4px 11px; font-size: 13px; background: #112439eb; border-radius: 12px}
@@ -757,7 +771,7 @@ body.camera-open #scanLive .toast button {min-height: 32px; padding: 3px 8px; fo
   <div class="card">
     <label for="inNum">Номер счётчика (сетевой адрес)</label>
     <input id="inNum" class="num" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="наведите камеру">
-    <div id="numMsg"></div>
+    <div id="numMsg" aria-live="polite"></div>
     <div class="row" style="margin-top:10px">
       <button type="button" class="pri" id="btnScan" aria-labelledby="cameraModeLabel" aria-keyshortcuts="ArrowLeft ArrowRight" data-mode="normal">
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="12" cy="12" r="3.2"/></svg>
@@ -805,6 +819,7 @@ body.camera-open #scanLive .toast button {min-height: 32px; padding: 3px 8px; fo
         <option value="">Все</option>
         <option value="empty">Пустые</option>
         <option value="dup">Повторы</option>
+        <option value="conflict">Разные квартиры</option>
         <option value="bad">Не по маске</option>
       </select>
     </div>
@@ -879,6 +894,7 @@ body.camera-open #scanLive .toast button {min-height: 32px; padding: 3px 8px; fo
 <!-- ============ СКАНЕР ============ -->
 <div id="scan">
   <video id="video" playsinline muted></video>
+  <canvas id="scanPreview" width="0" height="0" aria-hidden="true" hidden></canvas>
   <div id="scanHead">
   <div class="top">
     <button id="scanClose" aria-label="Закрыть">✕</button>
@@ -980,7 +996,7 @@ body.camera-open #scanLive .toast button {min-height: 32px; padding: 3px 8px; fo
     <input id="eNum" class="num" spellcheck="false" autocomplete="off">
     <button type="button" class="fix" id="eRescan" title="Пересканировать номер">📷</button>
   </div>
-  <div id="eNumMsg"></div>
+  <div id="eNumMsg" aria-live="polite"></div>
   <button type="button" id="eClear" style="width:100%;margin-top:8px">Очистить номер (место останется пустым)</button>
   <div class="muted" id="eMeta" style="margin-top:6px"></div>
   <div id="ePhoto" class="photoBox"></div>
