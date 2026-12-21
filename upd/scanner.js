@@ -113,6 +113,7 @@ async function recognize(c,mode=6,whitelist='',report=null){
 
 function sheet(c){
  const W=1800,k=c.width/W,sm=crop(c,0,0,c.width,c.height,1/k),H=sm.height,rgba=sm.getContext('2d').getImageData(0,0,W,H).data;
+ sm.width=sm.height=1;
  const dark=new Uint8Array(W*H);
  for(let i=0;i<dark.length;i++)dark[i]=rgba[4*i+1]<159?1:0;
  const ink=(x,y)=>dark[Math.round(y)*W+Math.round(x)]||0;
@@ -1275,8 +1276,8 @@ function playScanAudio(buffer, loop) {
 }
 
 function inspectFrame(video,small){
- const max=512,scale=max/Math.max(video.videoWidth,video.videoHeight)
- const w=Math.round(video.videoWidth*scale),h=Math.round(video.videoHeight*scale)
+ const vw=video.videoWidth||video.width,vh=video.videoHeight||video.height,scale=512/Math.max(vw,vh)
+ const w=Math.round(vw*scale),h=Math.round(vh*scale)
  if(small.width!==w||small.height!==h){small.width=w;small.height=h}
  const g=small.getContext('2d',{alpha:false,willReadFrequently:true})
  g.drawImage(video,0,0,w,h)
@@ -1302,7 +1303,7 @@ function inspectFrame(video,small){
  let [x0,x1]=span(vert),[y0,y1]=span(hor)
  const width=x1-x0+1,height=y1-y0+1
  const rect={x:x0/w,y:y0/h,w:width/w,h:height/h}
- const dark=white<95,tooSmall=rect.w<.49||rect.h<.22||width<140||height<70
+
  let edges=0,detail=0,whiteCount=0,ink=0,rows=0,cols=0
  let vertical=new Uint16Array(w)
  const xMin=Math.max(2,x0+4),xMax=Math.min(w-2,x1-4),yMin=Math.max(2,y0+4),yMax=Math.min(h-2,y1-4)
@@ -1325,39 +1326,112 @@ function inspectFrame(video,small){
   const x=Math.min(w-2,Math.floor(x0+(i+.5)*width/80)),y=Math.min(h-2,Math.floor(y0+(j+.5)*height/60)),p=y*w+x
   signature[j*80+i]=Math.min(255,Math.round((lum[p]+lum[p+1]+lum[p+w]+lum[p+w+1])*62/Math.max(white,1)))
  }
+// At preview size, printed text moves by several pixels even in a steady hand.
+ // Compare ink density in large tiles instead of requiring individual letters to stay put.
+ const tiles=new Float32Array(20*16),counts=new Uint16Array(tiles.length)
+ for(let y=2;y<h-2;y+=2)for(let x=2;x<w-2;x+=2){
+  let j=Math.floor(y*16/h)*20+Math.floor(x*20/w)
+  tiles[j]+=Math.min(1,Math.max(0,1-lum[y*w+x]/Math.max(1,white)))
+  counts[j]++
+ }
+ for(let j=0;j<tiles.length;j++)tiles[j]/=counts[j]||1
+ const density=edges/area,light=whiteCount/area
+ const possible=white>=63&&light>.36&&ink/area<.58&&density>.0014&&edges>90&&(cols>=2||rows>=1||edges>420)
+ const good=possible&&rect.w>=.42&&rect.h>=.18&&light>.52&&density>.0025&&contrast>white*.115
  let clue=''
- if(dark)clue='Добавьте света или включите фонарик.'
- else if(tooSmall)clue='Поднесите камеру ближе. В кадре должен быть весь лист.'
- else if(whiteCount/area<.60||ink/area>.38)clue='Положите лист на однотонную поверхность.'
- else if(rows<2||cols<3||edges/area<.003)clue='Совместите рамку с листом. В кадре должна быть таблица.'
- else if(contrast<white*.143)clue='Проверьте фокус и поднесите камеру ближе.'
- return {rect,signature,clue,good:!clue,white,rows,cols,contrast,w,h,lum}
+ if(white<63)clue='Добавьте света или включите фонарик.'
+ else if(!possible)clue='Покажите весь лист с текстом. Можно нажать «Считать сейчас».'
+ else if(!good)clue='Приблизьте таблицу. Пробую считать автоматически.'
+ return {rect,signature,clue,good,possible,white,rows,cols,contrast,w,h,tiles}
 }
 function motionBetween(a,b){
  if(!a||!b||a.w!==b.w||a.h!==b.h)return 1
- let changes=0,n=0
- for(let y=4;y<a.h-4;y+=3)for(let x=4;x<a.w-4;x+=3){
-  let i=y*a.w+x;n++
-  if(Math.abs((a.lum[i]-a.white)-(b.lum[i]-b.white))>32)changes++
- }
- return changes/n
+ let changes=0
+ for(let i=0;i<a.tiles.length;i++)changes+=Math.abs(a.tiles[i]-b.tiles[i])
+ return changes/a.tiles.length
 }
+
 function signatureDistance(a,b){
  if(!a||!b||a.length!==b.length)return 1
  let changes=0
  for(let i=0;i<a.length;i++)if(Math.abs(a[i]-b[i])>30)changes++
  return changes/a.length
 }
+// Estimate the angle of long rules from a small luminance image, ignoring slow shading.
+function ruleAngle(src){
+ const w=640,h=Math.round(src.height*w/src.width),s=crop(src,0,0,src.width,src.height,w/src.width)
+ const p=s.getContext('2d').getImageData(0,0,w,h).data
+ s.width=s.height=1
+ const pts=[]
+ for(let y=3;y<h-3;y++)for(let x=10;x<w-10;x+=2){
+  let j=(y*w+x)*4+1
+  if(p[j]+14<Math.min(p[j-w*12],p[j+w*12])&&p[j]<=p[j-4*w]&&p[j]<p[j+4*w])pts.push(x-w/2,y)
+ }
+ let best=0,angle=0
+ const bins=new Uint16Array(h+260)
+ for(let i=-60;i<=60;i++){
+  const m=Math.tan(i*Math.PI/720)
+  bins.fill(0)
+  for(let j=0;j<pts.length;j+=2)bins[Math.round(pts[j+1]-m*pts[j])+130]++
+  let score=0
+  for(let y=0;y<bins.length-1;y++){
+   let n=bins[y]+bins[y+1]
+   if(n>48)score+=n*n
+  }
+  if(score>best){best=score;angle=i/4}
+ }
+ return angle
+}
+function deskewLive(src,angle){
+ const c=document.createElement('canvas'),r=-angle*Math.PI/180
+ c.width=Math.round(src.width*Math.cos(r)+src.height*Math.abs(Math.sin(r)))
+ c.height=Math.round(src.height*Math.cos(r)+src.width*Math.abs(Math.sin(r)))
+ const g=c.getContext('2d',{willReadFrequently:true})
+ g.fillStyle='#484848';g.fillRect(0,0,c.width,c.height)
+ g.translate(c.width/2,c.height/2);g.rotate(r);g.drawImage(src,-src.width/2,-src.height/2)
+ const sm=document.createElement('canvas')
+ const {rect}=inspectFrame(c,sm)
+ sm.width=sm.height=1
+ if(rect.w<.48||rect.h<.2||rect.w>=.98&&rect.h>=.98)return c
+ const x=Math.max(0,rect.x-.012),y=Math.max(0,rect.y-.012)
+ let cut=crop(c,x*c.width,y*c.height,Math.min(1-x,rect.w+.024)*c.width,Math.min(1-y,rect.h+.024)*c.height)
+ c.width=c.height=1;return cut
+}
+function balanceLight(src){
+ // Use local paper brightness so fine lines stay visible in a shadow.
+ const w=src.width,h=src.height,c=crop(src),g=c.getContext('2d',{willReadFrequently:true})
+ const d=g.getImageData(0,0,w,h),a=d.data,step=Math.max(24,Math.round(w/32))
+ for(let y=0;y<h;y+=step)for(let x=0;x<w;x+=step){
+  const right=Math.min(w,x+step),bottom=Math.min(h,y+step)
+  let high=0
+  for(let v=y;v<bottom;v+=3)for(let u=x;u<right;u+=3)high=Math.max(high,a[(v*w+u)*4+1])
+  let k=Math.min(3.2,300/Math.max(85,high))
+  for(let v=y;v<bottom;v++)for(let i=(v*w+x)*4,end=(v*w+right)*4;i<end;i+=4){
+   a[i]=a[i]*k-54;a[i+1]=a[i+1]*k-54;a[i+2]=a[i+2]*k-54
+  }
+ }
+ g.putImageData(d,0,0);return c
+}
 function frameGrid(original,rect,continuation){
- let working=original
  const x=Math.max(0,rect.x-.015),y=Math.max(0,rect.y-.016)
  const wid=Math.min(1-x,rect.w+.03),ht=Math.min(1-y,rect.h+.032)
- if((wid<.91||ht<.72)&&rect.w>.4&&rect.h>.16)working=crop(original,x*original.width,y*original.height,wid*original.width,ht*original.height)
+ let work=original
+ if((wid<.91||ht<.72)&&rect.w>.4&&rect.h>.16)work=crop(original,x*original.width,y*original.height,wid*original.width,ht*original.height)
  const detect=c=>{const t=sheet(c),f=t.locate(continuation);return f?{c,t,f}:null}
- let match=detect(working)
- if(!match&&working!==original){working.width=1;working.height=1;match=detect(original)}
- return match
+ let match=detect(work)
+ if(match)return match
+ let angle=ruleAngle(work)
+ let fixed=Math.abs(angle)>=1.25?deskewLive(work,angle):work
+ let lit=balanceLight(fixed)
+ if(fixed!==work)fixed.width=fixed.height=1
+ if(work!==original)work.width=work.height=1
+ match=detect(lit)
+ if(match)return match
+ lit.width=lit.height=1
+ if(work!==original)return detect(original)
+ return null
 }
+
 function rowIdentity(items){
  return items.map(a=>[a.pos,a.code,a.name,a.qty,a.net,a.sum].map(v=>String(v||'').toLowerCase().replace(/[\s.,]/g,'')).join('|')).join('\n')
 }
@@ -1439,7 +1513,7 @@ async function liveTotal(c,t,f,row,j,total,items){
   if($('liveTitle').textContent!==title)$('liveTitle').textContent=title
   if($('liveHint').textContent!==hint)$('liveHint').textContent=hint
   cam.dataset.state=state;$('liveBar').style.width=Math.round(progress*100)+'%'
-  $('camPill').textContent=({look:'Автосканирование',ready:'Лист в кадре',reading:'Распознавание',done:'Лист добавлен',review:'Проверьте итоги',error:'Проверьте кадр',pause:'Пауза'})[state]
+  $('camPill').textContent=({look:'Автосканирование',ready:'Лист в кадре',reading:'Кадр получен · можно опустить телефон',done:'Лист добавлен',review:'Нужна проверка',error:'Проверьте кадр',pause:'Пауза'})[state]
  }
  function count(){$('liveCount').textContent='Листов — '+pages.length+' · Строк — '+all().length}
  function fit(){
@@ -1456,6 +1530,8 @@ async function liveTotal(c,t,f,row,j,total,items){
   $('pauseLive').disabled=disabled
   $('pauseLive').textContent=s.paused?'Продолжить':'Пауза'
   $('snap').disabled=disabled||s.paused
+  $('again').hidden=!s.warning||pages.length<=s.initial||disabled||s.paused
+  $('again').textContent='Переснять лист '+pages.length
   $('cancel').textContent=s.reading?'Завершить':'Готово'
  }
  function stop(s){
@@ -1482,7 +1558,7 @@ async function liveTotal(c,t,f,row,j,total,items){
  function error(s,title,hint){
   if(!valid(s))return
   stop(s);s.notice=hint;controls(s)
-  $('nativeShot').hidden=false;$('torch').hidden=true
+  $('nativeShot').hidden=false;$('torch').hidden=true;$('again').hidden=true
   $('pauseLive').hidden=true;$('snap').hidden=true
   say(title,hint,'error')
  }
@@ -1498,99 +1574,126 @@ async function liveTotal(c,t,f,row,j,total,items){
   }
   try{
    s.lastVideo=now();fit()
-   let sample=inspectFrame(video,small),delta=motionBetween(sample,s.last),drift=motionBetween(sample,s.first)
-   s.last=sample;bounds(sample.good?sample.rect:null)
+let sample=inspectFrame(video,small),delta=motionBetween(sample,s.last),drift=motionBetween(sample,s.first)
+   s.last=sample;bounds(sample.possible?sample.rect:null)
    if(s.hold){
     const different=signatureDistance(sample.signature,s.hold.signature)
-    if(!sample.good||delta>.10||different>.055)s.moved=true
-    if(!sample.good)s.lost++
+    const shifted=motionBetween(sample,s.hold)
+    if(!sample.possible||delta>.063)s.moved=true
+    if(!sample.possible)s.lost++
     else s.lost=0
     if(s.lost>=2)s.away=true
-    if(sample.good&&now()>s.unlock&&((s.moved&&different>.009)||s.away&&different>.0003||different>.02)){
-     s.hold=null;s.first=null;s.stable=0;s.retry=0
+    const changedSheet=(s.away&&different>.0003)||(s.moved&&different>.008)||shifted>.061&&different>.02
+    const retry=s.retry===1&&now()>s.unlock+1300
+    if(sample.possible&&now()>s.unlock&&(changedSheet||retry)){
+     s.hold=null;s.first=null;s.stable=0;s.since=0
+     if(changedSheet)s.retry=0
     }else{
-     if(now()>s.unlock&&!s.blocked)say('Переверните страницу','Новый лист считаю автоматически. Если это последний, нажмите «Готово».',s.warning?'review':'done',1)
-     schedule(s,205);return
+     if(now()>s.unlock&&!s.blocked)say('Переверните страницу','Если сканирование не началось, нажмите «Считать сейчас».',s.warning?'review':'done',1)
+     schedule(s,150);return
     }
    }
-   if(!sample.good){
+   if(!sample.possible){
     s.first=null;s.stable=0
+    if(!s.seen||now()-s.seen>400)s.since=0
     say('Наведите на весь лист',sample.clue);schedule(s);return
    }
-   if(!s.first||delta>.068||drift>.10||sample.w!==s.first.w){
-    s.first=sample;s.stable=now();s.samples=1
-    say('Держите телефон ровно','Выровняйте таблицу по краям кадра.','ready',.08)
-   }else{
-    s.samples++
-    let progress=Math.min(1,(now()-s.stable)/950)
-    say('Не двигайте телефон','Лист будет считан автоматически.','ready',progress)
-    if(progress>=1&&s.samples>=5){capture(s,false);return}
+   const ts=now()
+   s.seen=ts
+   if(!s.since||s.first&&s.first.w!==sample.w)s.since=ts
+   if(!s.first||delta>.052||drift>.078||sample.w!==s.first.w){
+    s.first=sample;s.stable=ts;s.samples=0
    }
-   schedule(s)
+   s.samples++
+   const fast=(ts-s.stable)/(sample.good?520:950)
+   const fallback=(ts-s.since)/1600
+   const progress=Math.min(1,Math.max(fast,fallback))
+   if(progress>=1&&(s.samples>=3||fallback>=1)){capture(s,false);return}
+   say('Лист в кадре',sample.clue||'Считываю автоматически. Держите лист в рамке.','ready',Math.max(.06,progress))
+   schedule(s,110)
+
   }catch(e){console.warn(e);error(s,'Нет видеокадра','Проверьте доступ к камере или выберите фото.')}
  }
  function waitFlip(s,sample,blocked=false){
-  s.hold=sample;s.moved=false;s.away=false;s.lost=0;s.first=null;s.stable=0;s.blocked=blocked
-  s.unlock=now()+(blocked?850:1650);s.last=sample
+  s.hold=sample;s.moved=false;s.away=false;s.lost=0;s.first=null;s.stable=0;s.since=0;s.blocked=blocked
+  s.unlock=now()+(blocked?500:1150);s.last=sample
  }
  function flag(s,title,hint){
-  s.notice=hint
+  s.notice=hint;$('liveSum').textContent=''
   if(valid(s))say(title,hint,'error')
  }
- async function capture(s,manual){
+ async function capture(s,manual,replace=false){
   if(!valid(s)||s.reading||s.paused||!s.active||!video.videoWidth)return
   clearTimeout(s.timer);s.reading=true;controls(s)
   let original,c
   const report=t=>{
-   if(valid(s))say(t,'Дождитесь сигнала перед сменой листа.','reading')
+   if(valid(s))say(t,'Кадр уже получен. Телефон можно опустить.','reading')
    else setMsg(t+'…')
   }
   try{
    let sample=inspectFrame(video,small)
-   original=crop(video,0,0,video.videoWidth,video.videoHeight,Math.min(1,3700/Math.max(video.videoWidth,video.videoHeight)))
+   const prev=replace?pages.at(-1):null,continuation=pages.length>(replace?1:0)
+   if(manual&&sample.white<35){flag(s,'Темно','Дайте камере сфокусироваться и добавьте света.');return}
+   original=crop(video,0,0,video.videoWidth,video.videoHeight,Math.min(1,2880/Math.max(video.videoWidth,video.videoHeight)))
    waitFlip(s,sample,true)
+   const still=$('still')
+   still.width=small.width;still.height=small.height
+   still.getContext('2d').drawImage(original,0,0,still.width,still.height)
+   still.hidden=false
+   $('liveSum').textContent=''
    report('Проверяю границы таблицы')
    await new Promise(resolve=>setTimeout(resolve,35))
-   let grid=frameGrid(original,sample.rect,pages.length>0)
+   let grid=frameGrid(original,sample.rect,continuation)
    c=grid?.c||original
-   if(!grid&&!manual){
-    s.retry=(s.retry||0)+1
-    if(s.retry===1){s.hold=null;s.first=null;s.stable=0}
-    flag(s,'Таблица не найдена','Приблизьте лист, держите телефон параллельно бумаге или нажмите «Считать вручную».')
-    return
-   }
-   s.retry=0;report('Читаю QR и реквизиты')
+   report('Читаю QR и реквизиты')
    let q=await qr(c).catch(()=>null)
    if(q&&((inputs.num.value.trim()&&inputs.num.value.trim()!==q.num)||(inputs.date.value.trim()&&inputs.date.value.trim()!==q.date))){
     flag(s,'Другой УПД','Номер или дата отличаются. Завершите текущий документ и откройте новый.');return
    }
-   if(q?.only&&!grid){
+   if(replace&&!grid){flag(s,'Сохранён прежний лист','Таблица не найдена. Приблизьте её и попробуйте ещё раз.');return}
+   if(q&&!grid&&(q.only||!manual)){
+    s.retry=(s.retry||0)+1;s.unlock=now()+500
     fill(q);qrDoc=q;changed()
     flag(s,'QR прочитан','Получены номер и дата. Теперь покажите лист целиком.');return
    }
-   let result=await scanPage(c,report,!values().inn||!values().binn,[],pages.length>0,grid)
-   let usable=result.items.some(a=>a.name?.trim().length>1&&(a.qty||a.price||a.net||a.sum))
-   if(!usable&&!manual){
-    flag(s,'Не удалось прочитать товары','Поднесите телефон ближе и выровняйте лист. Для ручной проверки нажмите «Считать вручную».');return
+   if(!grid&&!manual){
+    s.retry=(s.retry||0)+1
+    s.unlock=now()+500
+    flag(s,'Таблица не найдена',s.retry===1?'Поднесите лист ближе. Пробую ещё раз.':'Покажите таблицу крупнее. «Считать сейчас» добавит кадр для ручной проверки.')
+    return
    }
-   const repeat=pages.findIndex(p=>sameSheet(result,p))
-   if(repeat>=0&&(!manual||!valid(s)||!confirm('Товары совпадают с листом '+(repeat+1)+'. Добавить ещё один такой лист?'))){
+   let result=grid?await scanPage(c,report,!values().inn||!values().binn||replace&&!continuation,[],continuation,grid):{info:{},items:[],total:'',issue:'Таблица не найдена. Проверьте ориентацию или добавьте товары вручную.'}
+   let usable=result.items.some(a=>a.name?.trim().length>1&&(a.qty||a.price||a.net||a.sum))
+   if(replace&&(!usable||result.items.length<prev.items.length||result.items.filter(a=>issues(a)).length>prev.items.filter(a=>issues(a)).length)){
+    flag(s,'Сохранён прежний лист','Новый кадр читается хуже. Поднесите телефон ближе.');return
+   }
+   if(!usable&&!manual){
+    s.retry=(s.retry||0)+1;s.unlock=now()+500;flag(s,'Не удалось прочитать товары','Покажите таблицу крупнее. Для ручной проверки нажмите «Считать сейчас».');return
+   }
+   s.retry=0
+   const repeat=pages.findIndex(p=>p!==prev&&sameSheet(result,p))
+   if(repeat>=0&&(replace||!manual||!valid(s)||!confirm('Товары совпадают с листом '+(repeat+1)+'. Добавить ещё один такой лист?'))){
     flag(s,'Лист уже считан','Повтор пропущен. Переверните страницу или нажмите «Готово».');return
    }
    let file=await jpeg(c)
    let key=crypto.subtle?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer()))).join('.'):'live-'+Date.now()
    if(!manual&&pages.some(p=>p.key===key)){flag(s,'Повтор пропущен','Покажите следующий лист.');return}
    let p={...result,file,url:URL.createObjectURL(file),key,printedRows:rowIdentity(result.items),source:'Камера · '+c.width+' × '+c.height}
+   p.before=prev?.before||values()
+   if(replace){
+    for(let [k,v] of Object.entries(result.info))if(inputs[k]&&!p.before[k]&&v)inputs[k].value=v
+    URL.revokeObjectURL(prev.url);index=pages.length-1;pages[index]=p
+   }else index=pages.push(p)-1
    if(q){fill(q);qrDoc=q}
-   fill(result.info);saveDetected(p);index=pages.push(p)-1;lastTotal();render();changed();count()
+   fill(result.info);saveDetected(p);lastTotal();render();changed();count()
    const balance=liveBalance()
    $('liveSum').textContent=balance.text;$('liveSum').classList.toggle('warnSum',balance.warning)
-   s.warning=balance.warning
    const bad=result.items.filter(a=>issues(a)).length
+   s.warning=balance.warning||!!bad
    s.notice=!usable?'Проверьте таблицу и добавьте товары вручную.':bad?'Есть строки для проверки.':balance.warning?'Проверьте итоги после сканирования.':''
    waitFlip(s,sample)
    if(valid(s)){
-    say('Лист '+pages.length+' добавлен', (usable?'Строк — '+p.items.length+'. ':'')+(s.notice||'Можно перевернуть страницу.'),!usable?'error':s.warning?'review':'done',1)
+    say('Лист '+pages.length+(replace?' обновлён':' добавлен'), (usable?'Строк — '+p.items.length+'. ':'')+(s.notice||'Можно перевернуть страницу.'),!usable?'error':s.warning?'review':'done',1)
     if(usable){
      $('scanMark').hidden=false
      clearTimeout(s.mark);s.mark=setTimeout(()=>$('scanMark').hidden=true,780)
@@ -1602,7 +1705,7 @@ async function liveTotal(c,t,f,row,j,total,items){
    flag(s,'Ошибка распознавания','Проверьте освещение, попробуйте ещё раз или загрузите фото.')
   }finally{
    for(let a of [original,c])if(a){a.width=1;a.height=1}
-   s.reading=false
+   $('still').hidden=true;s.reading=false;s.lastVideo=now()
    if(s.closed)finish(s)
    else if(valid(s)){controls(s);schedule(s)}
   }
@@ -1635,13 +1738,18 @@ async function liveTotal(c,t,f,row,j,total,items){
    $('torch').hidden=!caps.torch
    if(caps.focusMode?.includes('continuous'))track.applyConstraints({advanced:[{focusMode:'continuous'}]}).catch(()=>{})
    controls(s);say('Наведите на весь лист','Для широкого УПД держите телефон горизонтально.')
-   schedule(s,350)
+   schedule(s,160)
+   getOcr().catch(()=>{})
   }catch(e){error(s,'Камера недоступна',e.name==='NotAllowedError'?'Разрешите доступ к камере в настройках Safari или выберите фото.':'Проверьте, свободна ли камера, или загрузите фото.')}
  }
  $('camera').onclick=open
  $('cancel').onclick=close
  cam.oncancel=e=>{e.preventDefault();close()}
  cam.onclose=()=>{if(!cam.open)close()}
+ $('again').onclick=()=>{
+  const s=current
+  if(s&&s.warning&&pages.length>s.initial)capture(s,true,true)
+ }
  $('snap').onclick=()=>{if(current)capture(current,true)}
  $('nativeShot').onclick=()=>{close();$('capture').click()}
  $('beep').onclick=()=>{
@@ -1650,7 +1758,7 @@ async function liveTotal(c,t,f,row,j,total,items){
  }
  $('pauseLive').onclick=()=>{
   const s=current;if(!s||s.reading)return
-  s.paused=!s.paused;s.first=null;controls(s)
+  s.paused=!s.paused;s.first=null;s.since=0;controls(s)
   if(s.paused){clearTimeout(s.timer);say('Сканирование приостановлено','Камера включена. Листы не добавляются.','pause')}
   else{s.hold=null;s.lastVideo=now();schedule(s,0)}
  }

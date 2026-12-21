@@ -106,6 +106,15 @@ body.streaming{overflow:hidden}
 }
 @media (prefers-reduced-motion:reduce){#cam[data-state=reading] #liveBar{animation:none}#sheetEdge{transition:none}}
 
+#still{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#06111b}
+#cam #snap{background:#a5f2e3;color:#123a38;border-color:#a5f2e3;font-weight:650}
+#cam #cancel{background:#1b3245;color:#f4faff;border-color:#3c5163}
+#cam[data-state=done] #cancel,#cam[data-state=review] #cancel{background:#b0eee2;color:#123a38}
+#cam[data-state=reading] #camPill{background:#095d51;max-width:95%;text-align:center}
+
+#cam #again{background:#ffdfa8;color:#4f3312;border:none;width:100%;margin:0 auto 7px;max-width:520px;flex-shrink:0}
+@media (orientation:landscape) and (max-height:440px){#cam #again{min-height:36px;padding:5px 8px}#cam:has(#again:not([hidden])) #liveMeter{display:none}#cam:has(#again:not([hidden])) #signal{min-height:fit-content;margin-bottom:5px}}
+
 .auditRow{display:grid;grid-template-columns:1fr 1.15fr minmax(0,1fr);align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #e0e7ed;font-size:14px;font-variant-numeric:tabular-nums}
 .auditRow>div{min-width:0;overflow-wrap:anywhere}
 .auditRow b{display:block;color:#546a7b;font-size:12px;font-weight:500}
@@ -125,7 +134,7 @@ body.streaming{overflow:hidden}
 </style><link rel="manifest" href="./app.webmanifest"><link rel="apple-touch-icon" href="./icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"></head>
 <body><header><div class="bar"><div class="flex">
 <svg class="logo" viewBox="0 0 40 40"><path d="M3 13V4h10M27 4h10v9M3 27v9h10m14 0h10v-9M12 12h16M8 20h24M12 28h10" stroke-width="2.7"/></svg>
-<div><h1>Сканер УПД</h1><small>1С:Бухгалтерия 3.0 · Тест 0.4.0</small></div></div><button id="reset">＋ Новый УПД</button></div></header>
+<div><h1>Сканер УПД</h1><small>1С:Бухгалтерия 3.0 · Тест 0.5.0</small></div></div><button id="reset">＋ Новый УПД</button></div></header>
 <main><section class="card" id="left">
 <div class="spread"><h2>Страницы</h2><span class="tag" id="count">0</span></div>
 <div class="empty" id="empty">
@@ -137,7 +146,7 @@ body.streaming{overflow:hidden}
 <div class="spread"><button class="ghost" id="readQR">＋ Отдельное фото QR</button><small id="qflag"></small></div>
 <progress id="progress" hidden></progress><div role="status" id="msg"></div>
 <div class="footnote"><p id="offline" class="hint" role="status" style="margin:0 0 8px">Подготовка к работе без интернета…</p><div class="flex"><svg viewBox="0 0 24 24" style="color:#087667"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg><span>Распознавание выполняется на устройстве</span></div>
-<details><summary>Как сканировать камерой</summary><p class="hint">Положите УПД на ровную контрастную поверхность. Для широкого листа поверните телефон горизонтально. Держите его параллельно бумаге, пока рамка не заполнится. Дождитесь сигнала или надписи о добавлении листа, затем покажите следующий. В конце нажмите «Готово». Кадры хранятся в памяти открытого документа. Если автосканирование не сработало, нажмите «Считать вручную».</p></details><details><summary>Как проверить загрузку в 1С</summary><p class="hint">Формат «Для 1С» создаёт таблицу с кодами, артикулами и единицами из вашего справочника. На втором листе видны исходные позиции и коэффициенты. «УПД» и «Товары УПД» сохраняют данные поставщика.</p><p class="hint">Сначала сверьте все страницы, реквизиты, номенклатуру и сумму. Выберите «УПД · Excel» и скачайте файл. В тестовой базе откройте «Покупки» → «Поступления (акты, накладные, УПД)» → «Загрузить» → «Из файла». Названия команд зависят от релиза. Проверьте заполнение до записи.</p><p class="hint">Если программа не узнает форму, используйте «Товары · Excel» для сопоставления колонок, где это доступно. Цены указаны без НДС. Файл не подписан и не заменяет оригинал.</p></details><details><summary>О приложении</summary><p class="hint">Тестовая версия 0.4.0 для товарных УПД в рублях без акциза. Поддерживаются фото, сканы и текстовые PDF с таблицей УПД. Проверьте адреса и заполните пропуски вручную. Продолжения листов без собственного QR привязываются к открытому документу. Повтором считается идентичный файл. Программа не подключена к базе 1С.</p>
+<details><summary>Как сканировать камерой</summary><p class="hint">Положите УПД на ровную контрастную поверхность. Для широкого листа поверните телефон горизонтально. Когда появится «Кадр получен», телефон можно опустить. После сигнала покажите следующий лист. Для каждого нового документа нажмите «Новый УПД». В конце нажмите «Готово». Кадры хранятся в памяти открытого документа. Если автосканирование не сработало, нажмите «Считать сейчас».</p></details><details><summary>Как проверить загрузку в 1С</summary><p class="hint">Формат «Для 1С» создаёт таблицу с кодами, артикулами и единицами из вашего справочника. На втором листе видны исходные позиции и коэффициенты. «УПД» и «Товары УПД» сохраняют данные поставщика.</p><p class="hint">Сначала сверьте все страницы, реквизиты, номенклатуру и сумму. Выберите «УПД · Excel» и скачайте файл. В тестовой базе откройте «Покупки» → «Поступления (акты, накладные, УПД)» → «Загрузить» → «Из файла». Названия команд зависят от релиза. Проверьте заполнение до записи.</p><p class="hint">Если программа не узнает форму, используйте «Товары · Excel» для сопоставления колонок, где это доступно. Цены указаны без НДС. Файл не подписан и не заменяет оригинал.</p></details><details><summary>О приложении</summary><p class="hint">Тестовая версия 0.5.0 для товарных УПД в рублях без акциза. Поддерживаются фото, сканы и текстовые PDF с таблицей УПД. Проверьте адреса и заполните пропуски вручную. Продолжения листов без собственного QR привязываются к открытому документу. Повтором считается идентичный файл. Программа не подключена к базе 1С.</p>
 <details><summary>Компоненты и лицензии</summary><pre style="font:11px/1.35 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:200px;overflow:auto">PDF.js (Mozilla), ZXing-C++, Tesseract OCR, Tesseract.js, tessdata, jsQR — Apache 2.0.
 jsQR exposes the detected grid for extra alignment. The Tesseract.js worker uses local language codes.
 ExcelJS — Copyright (c) 2014-2019 Guyon Roche.
@@ -696,14 +705,14 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 </div>
 <div id="stage">
 <div id="liveBox"><video playsinline webkit-playsinline autoplay muted id="video" disablepictureinpicture></video>
-<div id="sheetEdge"><i></i><i></i><i></i><i></i></div></div>
+<canvas id="still" hidden></canvas><div id="sheetEdge"><i></i><i></i><i></i><i></i></div></div>
 <div id="camPill">Автосканирование</div>
 <div id="scanMark" hidden>✓</div>
 </div>
 <div class="camBottom">
 <div id="signal" role="status" aria-live="polite"><strong id="liveTitle">Запускаю камеру…</strong><p id="liveHint">Разрешите доступ к задней камере.</p><span id="liveSum"></span></div>
 <div id="liveMeter"><div id="liveBar"></div></div>
-<div class="camTools"><button id="pauseLive" disabled>Пауза</button><button id="snap" disabled>Считать вручную</button><button id="nativeShot" hidden>Открыть камеру</button></div>
+<button id="again" hidden>Переснять лист</button><div class="camTools"><button id="pauseLive" disabled>Пауза</button><button id="snap" disabled>Считать сейчас</button><button id="nativeShot" hidden>Открыть камеру</button></div>
 </div>
 </div></dialog>
 
