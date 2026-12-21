@@ -451,7 +451,7 @@ async function workbook(d,items,form){
  ;['А','1','1а','1б','2','2а','3','4','5','6','7','8','9','10','10а','11'].forEach((v,i)=>cell(12,i+1,v,true))
  ;[65,85,21].forEach((h,i)=>ws.getRow(10+i).height=h)
  }else{
- ;['Артикул','Наименование','Ед. изм.','Количество','Цена без НДС','Сумма без НДС','Ставка НДС','Сумма НДС','Сумма с НДС'].forEach((v,i)=>cell(1,i+1,v,true))
+ ;['Код поставщика','Наименование','Ед. изм.','Количество','Цена без НДС','Сумма без НДС','Ставка НДС','Сумма НДС','Сумма с НДС'].forEach((v,i)=>cell(1,i+1,v,true))
  ws.getRow(1).height=34
  }
  let r=form?13:2
@@ -470,6 +470,46 @@ async function workbook(d,items,form){
  return new Blob([await book.xlsx.writeBuffer()],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})
 }
 
+async function matchedWorkbook(d,items){
+ const wb=new ExcelJS.Workbook()
+ function addSheet(name,cols,widths){
+  const ws=wb.addWorksheet(name,{views:[{state:'frozen',ySplit:1,showGridLines:false}]})
+  ws.columns=cols.map((header,i)=>({header,width:widths[i]}))
+  ws.getRow(1).height=35
+  ws.getRow(1).eachCell(c=>{
+   c.font={name:'Arial',bold:true,size:10,color:{argb:'FFFFFFFF'}}
+   c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF1F537F'}}
+   c.alignment={horizontal:'center',vertical:'middle',wrapText:true}
+  })
+  return ws
+ }
+ function line(ws,values,long){
+  const row=ws.addRow(values)
+  row.height=Math.max(32,...long.map(x=>Math.ceil(String(values[x-1]??'').length/36)*18+10))
+  row.eachCell((c,i)=>{
+   c.font={name:'Arial',size:10};c.alignment={vertical:'middle',wrapText:true}
+   if(row.number%2===0)c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFF0F5F9'}}
+   if(typeof c.value==='string')c.numFmt='@'
+  })
+  return row
+ }
+ const goods=addSheet('Товары',['Код','Артикул','Наименование','Ед. изм.','Количество','Цена без НДС','Сумма без НДС','Ставка НДС','Сумма НДС','Сумма с НДС'],[19,24,49,12,16,19,17,13,16,18])
+ const audit=addSheet('Сверка',['УПД №','Дата','ИНН продавца','Строка','Код поставщика','Наименование в УПД','Ед. УПД','Кол-во УПД','Цена УПД без НДС','Коэффициент','Код 1С','Номенклатура 1С','Ед. 1С','Кол-во 1С','Цена 1С без НДС','С НДС'],[21,14,18,10,19,52,10,17,17,17,20,48,11,17,19,18])
+ const format=(row,nums,amounts)=>{
+  for(let col of nums)row.getCell(col).numFmt='0.00######'
+  for(let col of amounts)row.getCell(col).numFmt='#,##0.00'
+ }
+ for(let [i,a] of items.entries()){
+  let orig=a.original
+  if(!orig||money(a.price*a.qty)!==money(dec(a.net)))throw Error('Проверьте пересчёт количества')
+  const r=line(goods,[a.code,a.article,a.name,a.unit,a.qty,a.price,dec(a.net),a.rate==='без'?'без НДС':a.rate+'%',dec(a.tax),dec(a.sum)],[3])
+  format(r,[5,6],[7,9,10])
+  const s=line(audit,[d.num,d.date,d.inn,i+1,orig.code||'',orig.name,orig.unit,dec(orig.qty),dec(orig.price),a.factor,a.code,a.name,a.unit,a.qty,a.price,dec(a.sum)],[6,12])
+  format(s,[8,9,10,14,15],[16])
+ }
+ return new Blob([await wb.xlsx.writeBuffer()],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})
+}
+
 let pages=[],index=0,busy=false,dirty=false,qrDoc=null,stream=null
 const page=()=>pages[index],all=()=>pages.flatMap(p=>p.items)
 const fmt=x=>isFinite(x)?x.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2}):'—'
@@ -479,7 +519,7 @@ function field(dest,k,title,value='',cb,wide=false,numeric=false){
  if(wide)label.className='wide'
  label.textContent=title;input.value=value;input.dataset.key=k;input.autocomplete='off'
  if(numeric)input.inputMode='decimal'
- input.oninput=()=>{cb(input.value);changed()};label.append(input);dest.append(label);return input
+ input.oninput=()=>{cb(input.value);if(!dest.closest('dialog')){changed();if(['inn','code','name','article','unit','qty','net'].includes(k))catalog.update()}};label.append(input);dest.append(label);return input
 }
 let inputs={}
 for(let [k,s] of Object.entries({num:'Номер УПД',date:'Дата УПД',seller:'Продавец',inn:'ИНН продавца',kpp:'КПП продавца',buyer:'Покупатель',binn:'ИНН покупателя',bkpp:'КПП покупателя'})){
@@ -520,6 +560,7 @@ function check(){
  let bad=items.findIndex(issues);if(bad>=0)warnings.push('Строка '+(bad+1)+' — '+issues(items[bad])+'.')
  if(!$('control').value.trim())warnings.push('Укажите итог с последнего листа.')
  else if(money(dec($('control').value))!==sum)warnings.push('Расхождение с оригиналом — '+fmt(money(sum-dec($('control').value)))+' ₽.')
+ let mismatch=catalog.problems();if(mismatch)warnings.push(mismatch)
  let codes=items.flatMap((v,i)=>v.uncertain?[i+1]:[]);let order=items.some((a,i)=>a.pos&&dec(a.pos)!==i+1)
  $('checks').textContent=(!items.length&&!pages.length?'':warnings.join(' ')||'Суммы совпадают. Без НДС '+fmt(net)+' ₽.')+(order?' Проверьте порядок и нумерацию строк.':'')+(codes.length?' Сверьте коды поставщика в строках '+codes.join(', ')+'.':'')
  $('checks').className='notice '+(warnings.length||order||codes.length?'warning':'good')
@@ -544,11 +585,11 @@ function render(){
  wrap.querySelector('.del').onclick=()=>{if(confirm('Удалить строку '+n+'?')){p.items.splice(i,1);render();changed()}}
  wrap.querySelector('.calc').onclick=()=>{if(!a.qty||!a.price||!a.rate)return setMsg('Заполните количество, цену и ставку НДС.',true)
  a.net=numberVal(money(dec(a.qty)*dec(a.price)));a.tax=numberVal(money(dec(a.net)*(a.rate==='без'?0:dec(a.rate))/100));a.sum=numberVal(money(dec(a.net)+dec(a.tax)));render();changed()}
- for(let [k,title] of Object.entries({name:'Наименование товара',code:a.uncertain?'Сверьте код поставщика':'Код поставщика',unit:'Ед. изм.',okei:'Код ОКЕИ',qty:'Количество',price:'Цена, ₽',rate:'НДС, % или «без»',net:'Без НДС, ₽',tax:'НДС, ₽',sum:'С НДС, ₽'}))field(wrap.querySelector('.grid'),k,title,a[k]??'',v=>{a[k]=v;if(k==='code')a.uncertain=false},k==='name',['qty','price','sum','net','tax'].includes(k))
+ for(let [k,title] of Object.entries({name:'Наименование товара',code:a.uncertain?'Сверьте код поставщика':'Код поставщика',article:'Артикул производителя',unit:'Ед. изм.',okei:'Код ОКЕИ',qty:'Количество',price:'Цена, ₽',rate:'НДС, % или «без»',net:'Без НДС, ₽',tax:'НДС, ₽',sum:'С НДС, ₽'}))field(wrap.querySelector('.grid'),k,title,a[k]??'',v=>{a[k]=v;if(k==='code'){a.uncertain=false;wrap.querySelector('[data-key=code]').classList.remove('warning')}},k==='name',['qty','price','sum','net','tax'].includes(k))
  if(a.uncertain)wrap.querySelector('[data-key=code]').classList.add('warning')
  $('items').append(wrap)
  })
- check()
+ catalog.update();check()
 }
 function lock(flag){
  busy=flag;$('progress').hidden=!flag
@@ -656,10 +697,426 @@ $('export').onclick=async()=>{
  if(!check()||!$('confirmed').checked){$('checks').scrollIntoView({block:'center',behavior:'smooth'});if(check())$('checks').textContent+=' Подтвердите сверку с оригиналом перед выгрузкой.';return}
  lock(true)
  try{
- const d=values(),form=$('format').value==='form',blob=await workbook(d,all(),form)
- download(blob,(form?'УПД_':'Товары_')+d.num.replace(/[^\p{L}\d._-]/gu,'-')+'_'+d.date+'.xlsx')
+ const d=values(),form=$('format').value==='form',mapped=$('format').value==='catalog',blob=mapped?await matchedWorkbook(d,catalog.asOneC()):await workbook(d,all(),form)
+ download(blob,(mapped?'Для_1С_':form?'УПД_':'Товары_')+d.num.replace(/[^\p{L}\d._-]/gu,'-')+'_'+d.date+'.xlsx')
  dirty=false;setMsg('Файл подготовлен. Проверьте его в тестовой базе 1С.')
  }catch(e){console.error(e);setMsg('Не удалось создать файл. Данные остались на экране.',true)}
  finally{lock(false)}
 }
-render()
+
+;const catalog=(()=>{
+ const fields={code:'Код 1С',name:'Наименование',sku:'Артикул',unit:'Ед. изм.',vendor:'ИНН поставщика',ext:'Код поставщика'}
+ const keys=Object.keys(fields)
+ const norm=s=>String(s??'').normalize('NFKC').toLowerCase().replace(/ё/g,'е').replace(/\s+/g,' ').trim()
+ const unit=s=>{let k=norm(s).replace(/[. ]/g,'');return ({штука:'шт',штук:'шт',штуки:'шт',метр:'м',метры:'м',метров:'м',килограмм:'кг',литр:'л',упаковка:'упак',бухта:'бух'})[k]||k}
+ const words=s=>Array.from(new Set(norm(s).split(/[^a-zа-я0-9]+/).filter(v=>v.length>2)))
+ const namekey=s=>norm(s).replace(/[«»"“”]/g,'').replace(/([0-9])\s*[xх×]\s*(?=\d)/g,'$1x').replace(/\s+/g,' ').trim()
+ const identity=r=>JSON.stringify([norm(r.code),norm(r.sku),namekey(r.name),unit(r.unit)])
+ const isCode=s=>!!norm(s)&&!/^[-–—.]+$/.test(norm(s))
+ const el=(tag,cls,text)=>{let n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n}
+ const set=(id,s)=>$(id).textContent=s
+ const btn=(s,cls,click)=>{let b=el('button',cls,s);b.onclick=click;return b}
+ const note=(s='',err=false)=>{$('catNote').className='notice '+(err?'warning':'good');set('catNote',s)}
+ const label=r=>[r.code?'Код '+r.code:'',r.sku?'Арт. '+r.sku:'',r.unit].filter(Boolean).join(' · ')
+ const nameOf=r=>r.name+' · '+label(r)
+ let rows=[],links=new Map(),table=new Map(),articles=new Map(),names=new Map(),tokens=new Map(),external=new Map(),cache=new WeakMap(),choice=new WeakMap(),db,ready=false,storageWarning='',active,picked,rev=0,sourceBook,preview,backTo=null
+ function source(a){
+  const inn=values().inn
+  return JSON.stringify([inn,isCode(a.code)?norm(a.code):'',namekey(a.name),unit(a.unit),norm(a.article)])
+ }
+ function addIndex(map,k,r){if(!k)return;if(!map.has(k))map.set(k,[]);map.get(k).push(r)}
+ function reindex(){
+  table.clear();articles.clear();names.clear();tokens.clear();external.clear()
+  for(let r of rows){
+   table.set(identity(r),r)
+   if(isCode(r.sku))addIndex(articles,norm(r.sku),r)
+   if(r.vendor&&isCode(r.ext))addIndex(external,r.vendor+'|'+norm(r.ext),r)
+   addIndex(names,namekey(r.name),r)
+   for(let w of words(r.name))addIndex(tokens,w,r)
+  }
+  for(const [k,v] of links)if(!table.has(v.id))links.delete(k)
+  cache=new WeakMap();choice=new WeakMap();rev++
+ }
+ function fingerprint(a){return JSON.stringify([source(a),!!a.uncertain,rev])}
+ function suggest(a){
+  const id=fingerprint(a),prev=cache.get(a)
+  if(prev&&prev.id===id)return prev
+  const src=source(a),inn=values().inn,manual=choice.get(a),memory=links.get(src)
+  const override=manual?.src===src?manual:undefined
+  const stored=override||(validInn(inn)&&memory)
+  const candidate=stored?.id&&table.get(stored.id)
+  let ranked=new Map()
+  function rank(list,n,reason){for(const r of list||[]){const existing=ranked.get(r);if(!existing||existing.n<n)ranked.set(r,{r,n,reason})}}
+  if(memory)rank([table.get(memory.id)].filter(Boolean),110,'Ранее выбрано')
+  if(!memory&&validInn(inn)&&isCode(a.code)){
+   for(let [key,record] of links){
+    const [seller,code]=JSON.parse(key)
+    if(seller===inn&&code===norm(a.code)&&table.has(record.id))rank([table.get(record.id)],75,'Знакомый код, проверьте описание и единицы')
+   }
+  }
+  if(validInn(inn)&&isCode(a.code))rank(external.get(inn+'|'+norm(a.code)),100,'Код поставщика и ИНН')
+  if(isCode(a.article))rank(articles.get(norm(a.article)),95,'Артикул')
+  for(let v of norm(a.name).match(/[a-zа-я0-9]+(?:[./_-][a-zа-я0-9]+)*/g)||[]){
+   if(v.length>=4&&/\d/.test(v))rank(articles.get(v),90,'Артикул в названии')
+  }
+  rank(names.get(namekey(a.name)),80,'Наименование')
+  let votes=new Map(),parts=words(a.name)
+  for(const w of parts){let hits=tokens.get(w)||[];if(hits.length>1000)continue;for(let r of hits)votes.set(r,(votes.get(r)||0)+1)}
+  for(const [r,n] of votes)if(n>=2||parts.length===1&&parts[0].length>=5)rank([r],Math.min(60,n*10),'Похожее название')
+  const candidates=[...ranked.values()].sort((a,b)=>b.n-a.n)
+  let r=candidate,ratio=stored?.factor,reason=override?'Подтверждено':'Сохранённая связь'
+  const exact=candidates.filter(v=>v.n>=80)
+  if(!stored&&(!a.uncertain||exact[0]?.n===90||exact[0]?.n===95)&&exact.length===1&&!candidates.some(v=>v.n===75&&v.r!==exact[0].r)&&unit(a.unit)===unit(exact[0].r.unit)&&(!isCode(a.article)||norm(a.article)===norm(exact[0].r.sku))){
+   r=exact[0].r;ratio=1;reason=exact[0].reason
+  }
+  const state=r?'sure':candidates.length||override?'maybe':'missing'
+  const out={id,src,state,r,ratio,reason,candidates,stored};cache.set(a,out);return out
+ }
+ function convert(a,r,f){
+  let q=dec(a.qty)*Number(f)
+  if(!Number.isFinite(q)||q<=0||!Number.isFinite(dec(a.net))||!String(a.net??'').trim())return null
+  let qty=Number(q.toFixed(8)),price=Number(f)===1?dec(a.price):Number((dec(a.net)/qty).toFixed(8))
+  if(qty<=0||!isFinite(price)||money(price*qty)!==money(dec(a.net)))return null
+  return {...a,name:r.name,unit:r.unit,code:r.code,article:r.sku,qty,price,original:a,factor:Number(f)}
+ }
+ function asOneC(){
+  return all().map(a=>{let s=suggest(a);return s.r?convert(a,s.r,s.ratio):null})
+ }
+ function problems(){
+  if($('format').value!=='catalog')return ''
+  if(!ready)return 'Подождите, загружается справочник.'
+  if(!rows.length)return 'Загрузите справочник 1С или добавьте позицию вручную.'
+  const i=asOneC().findIndex(r=>!r)
+  return i>=0?'Проверьте соответствие и количество в строке '+(i+1)+'.':''
+ }
+ function counts(){
+  set('catStatus',rows.length?'Товаров на устройстве — '+rows.length+' · Связей — '+links.size:'Загрузите Excel или добавьте товар вручную.')
+  set('catOpen',rows.length?'Справочник':'Загрузить')
+  set('catWarning',storageWarning)
+  const bar=$('catStats');bar.replaceChildren()
+  if(!rows.length)return
+  let groups={sure:[],maybe:[],missing:[]}
+  pages.forEach((p,i)=>p.items.forEach((a,j)=>groups[suggest(a).state].push({i,j})))
+  for(let [state,arr] of Object.entries(groups)){
+   if(!arr.length)continue
+   let b=btn(({sure:'Найдено',maybe:'Уточнить',missing:'Не найдено'})[state]+' · '+arr.length,state,()=>{
+    const {i,j}=arr[0];index=i;render();$('items').children[j].querySelector('.mapping').scrollIntoView({block:'center'})
+   })
+   bar.append(b)
+  }
+ }
+ function paint(a,wrap){
+  wrap.querySelector('.mapping')?.remove()
+  if(!rows.length)return
+  let m=suggest(a),box=el('div','mapping'),top=el('div','spread'),badge=el('span','badge '+m.state,({sure:'Найдена в справочнике',maybe:'Требует уточнения',missing:'Новая · нет совпадений'})[m.state])
+  top.append(badge,btn(m.r?'Изменить':'Подобрать','ghost',()=>choose(a)))
+  box.append(top)
+  if(m.r){
+   let c=convert(a,m.r,m.ratio)
+   box.append(el('p','',m.r.name),el('small','',label(m.r)+' · '+m.reason))
+   if(c)box.append(el('p','',c.qty.toLocaleString('ru-RU',{maximumFractionDigits:8})+' '+c.unit+' × '+c.price.toLocaleString('ru-RU',{maximumFractionDigits:8})+' ₽ без НДС'))
+   if(!m.stored)box.append(btn('Подтвердить и запомнить','ghost',()=>choose(a)))
+  }else if(m.candidates.length)box.append(el('p','',m.candidates.length+' вар. · '+m.candidates[0].r.name))
+  else box.append(el('small','','Попробуйте поиск вручную. В 1С товар не создаётся.'))
+  wrap.append(box)
+ }
+ function update(){
+  page()?.items.forEach((a,i)=>{let w=$('items').children[i];if(w)paint(a,w)})
+  counts()
+ }
+ function snapshot(){return {version:1,rows,links:[...links]}}
+ const database='upd-catalog-v1'
+ function databaseOpen(){return new Promise((ok,no)=>{
+  const req=indexedDB.open(database,1)
+  req.onupgradeneeded=()=>req.result.createObjectStore('inventory')
+  req.onerror=()=>no(req.error);req.onblocked=()=>no(Error('blocked'));req.onsuccess=()=>ok(req.result)
+ })}
+ function persist(data){return new Promise((ok,no)=>{
+  let tr=db.transaction('inventory',data?'readwrite':'readonly'),store=tr.objectStore('inventory')
+  let req=data?store.put(data,'main'):store.get('main')
+  tr.oncomplete=()=>ok(req.result);tr.onabort=()=>no(tr.error);tr.onerror=()=>no(tr.error)
+ })}
+ async function save(){
+  try{if(!db)throw Error('storage');await persist(snapshot());storageWarning=''}
+  catch{storageWarning='Не удалось сохранить изменения в браузере. Скачайте копию перед закрытием.'}
+  counts()
+ }
+ function validated(raw){
+  const clean=[],seen=new Set(),dupes=new Set()
+  for(let line of raw){
+   const r=Object.fromEntries(keys.map(k=>[k,String(line[k]??'').trim()]))
+   if(!r.name&&!r.code&&!r.sku&&!r.unit)continue
+   if(!r.name||!r.unit)throw Error('Для товара «'+(r.name||r.code||r.sku)+'» укажите название и единицу измерения.')
+   if(!!r.vendor!==!!r.ext||r.vendor&&!validInn(r.vendor))throw Error('Проверьте ИНН и код поставщика у «'+r.name+'». Эти два поля заполняются вместе.')
+   if(isCode(r.code)&&dupes.has(norm(r.code)))throw Error('Повторяется код 1С «'+r.code+'». Проверьте выгрузку.')
+   if(isCode(r.code))dupes.add(norm(r.code))
+   let k=identity(r)
+   if(seen.has(k))throw Error('Одинаковые записи «'+r.name+'». Укажите разные коды 1С.')
+   seen.add(k);clean.push(r)
+  }
+  if(!clean.length)throw Error('Не найдены строки с товарами.')
+  return clean
+ }
+ function restoreData(obj){
+  if(obj?.version!==1||!Array.isArray(obj.rows)||!Array.isArray(obj.links))throw Error('Нужна копия справочника сканера.')
+  const r=obj.rows.length?validated(obj.rows):[],m=new Map()
+  for(let [key,v] of obj.links){
+   let original=JSON.parse(key)
+   if(!Array.isArray(original)||original.length!==5||!validInn(original[0])||typeof v.id!=='string'||!Number.isFinite(v.factor)||v.factor<=0)throw Error('Неверные данные связи.')
+   m.set(key,{id:v.id,factor:v.factor})
+  }
+  rows=r;links=m;reindex()
+ }
+ async function start(){
+  try{db=await databaseOpen();let data=await persist();if(data)restoreData(data)}
+  catch{storageWarning='Хранилище недоступно. Для переноса используйте копию справочника.'}
+  ready=true;$('catOpen').disabled=false
+  if(rows.length&&!pages.length)$('format').value='catalog'
+  render()
+ }
+ function refreshed(){
+  $('confirmed').checked=false;check();update();summary()
+ }
+ function list(container,r,extra){
+  let div=el('div','catRecord',r.name);div.append(el('small','',label(r)));if(extra)div.append(extra);container.append(div)
+ }
+ function search(query){
+  let parts=norm(query).split(' ').filter(Boolean)
+  const hits=[]
+  for(let r of rows){let s=norm([r.name,r.sku,r.code,r.ext].join(' '));if(parts.every(x=>s.includes(x)))hits.push(r);if(hits.length>=60)break}
+  return hits
+ }
+ function browse(){
+  let box=$('catRows');box.replaceChildren()
+  const hits=search($('catFilter').value)
+  for(let r of hits)list(box,r,btn('Удалить','ghost del',async()=>{
+   if(!confirm('Удалить «'+r.name+'» из локального списка вместе с привязанными соответствиями?'))return
+   rows=rows.filter(v=>v!==r);reindex();if(!rows.length)$('format').value='form';refreshed();await save()
+  }))
+  if(!hits.length)box.textContent='Ничего не найдено.'
+  else if(hits.length===60)box.append(el('small','','Показаны первые 60. Уточните поиск.'))
+ }
+ function summary(){
+  set('catSummary','Позиций — '+rows.length+'. Подтверждённых связей — '+links.size+'.')
+  if($('catBrowse').open)browse()
+  let box=$('catLinks');box.replaceChildren()
+  if(!$('catManage').open)return
+  for(let [key,v] of links){
+   const [inn,code,title,u]=JSON.parse(key),r=table.get(v.id)
+   const d=el('div','catRecord',inn+' · '+(code||title)+' → '+r.name)
+   d.append(el('small','','1 '+u+' = '+v.factor+' '+r.unit),btn('Забыть','ghost del',async()=>{
+    if(!confirm('Удалить сохранённое соответствие?'))return
+    links.delete(key);rev++;choice=new WeakMap();refreshed();await save()
+   }));box.append(d)
+  }
+ }
+
+ function ratioView(){
+  let same=picked&&unit(active.unit)===unit(picked.unit),f=same?1:dec($('ratio').value)
+  const c=picked&&convert(active,picked,f)
+  set('converted',c?'Для 1С — '+c.qty+' '+picked.unit+' × '+c.price+' ₽\nСумма без НДС — '+fmt(dec(c.net))+' ₽':!same&&!(f>0)?'Введите, сколько единиц 1С в одной единице поставщика.':'Проверьте количество и сумму без НДС в исходной строке.')
+  $('matchSave').disabled=!picked||!active.unit||(!same&&(!c||!/^\d+(?:[.,]\d+)?$/.test($('ratio').value.trim())))
+  return f
+ }
+ function pick(r,focus=true){
+  picked=r
+  const m=suggest(active),same=unit(active.unit)===unit(r.unit)
+  $('selectCard').hidden=false;set('picked',nameOf(r))
+  $('ratioLabel').hidden=same;set('ratioHint','Сколько «'+r.unit+'» в 1 «'+active.unit+'» поставщика?')
+  $('ratio').value=same?'1':m.r===r?String(m.ratio).replace('.',','):''
+  ratioView()
+  for(let b of $('matchList').children)b.setAttribute('aria-pressed',String(b.record===r))
+  if(focus)$('selectCard').scrollIntoView({block:'nearest'})
+ }
+ function options(){
+  let s=$('matchQuery').value.trim(),m=suggest(active),list=$('matchList');list.replaceChildren()
+  let results=s?search(s).map(r=>({r})):m.candidates.length?m.candidates.slice(0,60):search('').map(r=>({r}))
+  set('matchInfo',!results.length?'Нет совпадений. Попробуйте другое название или код.':!s&&m.candidates.length?'Возможные совпадения':'Справочник · показано до 60 позиций')
+  for(let {r,reason} of results){
+   let b=btn(r.name,'catChoice',()=>pick(r));b.record=r;b.setAttribute('aria-pressed',String(picked===r))
+   b.append(el('small','',label(r)+(reason?' · '+reason:'')));list.append(b)
+  }
+ }
+ function choose(a,initial=null){
+  active=a;picked=null;$('matchQuery').value='';$('selectCard').hidden=true
+  let m=suggest(a),d=values()
+  set('matchOriginal',[a.name,a.code?'Код поставщика '+a.code:'',a.qty+' '+a.unit].filter(Boolean).join(' · '))
+  set('matchNote','')
+  let allow=validInn(d.inn)&&!!a.name?.trim()&&!!a.unit?.trim()
+  $('remember').disabled=!allow;$('remember').checked=allow
+  set('rememberHint',allow?'Запомнить для поставщика с ИНН '+d.inn:'Для запоминания заполните ИНН продавца, название и единицу товара.')
+  $('matchReset').hidden=!m.r&&!links.has(m.src)
+  options()
+  $('matchDialog').showModal()
+  $('matchDialog').scrollTop=0
+  if(initial||m.r)pick(initial||m.r,false)
+ }
+ $('matchSave').onclick=async()=>{
+  if(!picked||$('matchSave').disabled)return
+  let factor=ratioView(),src=source(active),rec={id:identity(picked),factor}
+  if($('remember').checked){
+   let prev=links.get(src)
+   if(prev&&(prev.id!==rec.id||prev.factor!==factor)&&!confirm('Заменить сохранённое соответствие для этого поставщика?'))return
+   links.set(src,rec);rev++
+  }
+  choice.set(active,{...rec,src});cache.delete(active)
+  active.uncertain=false
+  $('matchDialog').close();render();changed()
+  if($('remember').checked)await save()
+ }
+ $('matchReset').onclick=async()=>{
+  let src=source(active)
+  if(links.has(src)&&!confirm('Забыть сохранённый выбор для этой позиции поставщика?'))return
+  links.delete(src);choice.set(active,{src});rev++
+  $('matchDialog').close();render();changed();await save()
+ }
+ $('matchQuery').oninput=options;$('ratio').oninput=ratioView
+ $('matchClose').onclick=()=>$('matchDialog').close()
+ $('matchAdd').onclick=()=>{
+  $('matchDialog').close();openPanel();backTo=active;$('manualNew').open=true
+  manual.name.value=active.name||'';manual.unit.value=active.unit||'';manual.sku.value=active.article||'';manual.code.value=''
+  manual.code.focus()
+ }
+ const manual={}
+ for(let k of keys.slice(0,4))manual[k]=field($('manualFields'),k,fields[k],'',()=>{},k==='name')
+ function openPanel(){
+  note();backTo=null;summary();$('catModal').showModal();$('catModal').scrollTop=0
+ }
+ $('catOpen').onclick=openPanel
+ $('catClose').onclick=()=>$('catModal').close()
+ $('catModal').onclose=()=>{clearPreview();backTo=null}
+ $('catFilter').oninput=browse
+ $('catBrowse').ontoggle=()=>{if($('catBrowse').open)browse()}
+ $('catManage').ontoggle=summary
+ $('catAdd').onclick=async()=>{
+  let a=Object.fromEntries(Object.entries(manual).map(([k,i])=>[k,i.value.trim()]))
+  try{
+   if(!a.name||!a.unit)throw Error('Введите название товара и его единицу измерения.')
+   let next=validated([...rows,a]);rows=next;reindex();$('format').value='catalog';refreshed()
+   Object.values(manual).forEach(i=>i.value='');$('manualNew').open=false
+   note('Позиция добавлена в локальный справочник.')
+   let original=backTo
+   if(original){$('catModal').close();choose(original,rows.at(-1))}
+   await save()
+  }catch(e){note(e.message,true)}
+ }
+ const aliases={
+ code:['код','код1с','кодноменклатуры','номенклатуракод','внутреннийкод','кодтовара'],
+ name:['наименование','номенклатура','наименованиеноменклатуры','наименованиетовара','наименованиеполное','полноенаименование','номенклатуранаименование','товар','наименованиедляпечати'],
+ sku:['артикул','артикултовара','артикулпроизводителя','номенклатураартикул','артикул1с'],
+ unit:['единицаизмерения','едизм','единица','ед','единицахраненияостатков','единицахранения','единицаотчетов','базоваяединицаизмерения','единицаизмерениянаименование','единицаизмерениякраткоенаименование'],
+ vendor:['иннпоставщика','иннпродавца'],ext:['кодпоставщика','артикулпоставщика','кодтоварапоставщика']
+ }
+ const heading=s=>norm(s).replace(/[^a-zа-я0-9]/g,'').replace(/1c/g,'1с')
+ function readCell(c){
+  let x=c.value
+  if(x==null)return ''
+  if(typeof x==='object'&&'formula' in x)x=x.result
+  if(typeof x==='number'&&/^0+$/.test(c.numFmt||''))return String(x).padStart(c.numFmt.length,'0')
+  return String(typeof x==='object'?c.text:x??'').trim()
+ }
+ function worksheetHeader(ws){
+  let best={score:-1}
+  for(let n=1;n<=Math.min(ws.rowCount,50);n++){
+   let row=ws.getRow(n),titles=[]
+   for(let j=1;j<=Math.min(150,ws.columnCount);j++)titles.push(readCell(row.getCell(j)))
+   let names=titles.map(heading),map={}
+   for(let k of keys){
+    let idx=aliases[k].map(a=>names.indexOf(a)).find(i=>i>=0)
+    map[k]=idx===undefined?0:idx+1
+   }
+   let score=Object.values(map).filter(Boolean).length+(map.name?4:0)+(map.unit?2:0)
+   if(score>best.score)best={score,n,titles,map}
+  }
+  return best
+ }
+ function clearPreview(){sourceBook=null;preview=null;$('catPreview').hidden=true;$('catMap').replaceChildren()}
+ function previewRows(){
+  preview=null;$('catApply').disabled=true
+  try{
+   const ws=sourceBook.worksheets[Number($('catSheet').value)]
+   const cols=Object.fromEntries(keys.map(k=>[k,Number($('map_'+k).value)]))
+   if(!cols.name||!cols.unit)throw Error('Выберите столбцы наименования и единицы.')
+   const used=Object.values(cols).filter(Boolean)
+   if(used.length!==new Set(used).size)throw Error('Один столбец выбран для нескольких полей.')
+   let raw=[],skip=0
+   ws.eachRow((row,n)=>{
+    if(n<=Number($('catHeader').value))return
+    const a=Object.fromEntries(keys.map(k=>[k,cols[k]?readCell(row.getCell(cols[k])):'']))
+    if(!a.unit&&!a.sku&&!a.ext&&!a.vendor&&!a.code){skip++;return}
+    raw.push(a)
+   })
+   const parsed=validated(raw)
+   preview=parsed
+   const ids=new Set(parsed.map(identity)),lost=[...links.values()].filter(v=>!ids.has(v.id)).length
+   set('catExample','К загрузке — '+parsed.length+'. Пропущено заголовков и групп — '+skip+'.\n'+parsed.slice(0,2).map(nameOf).join('\n')+(rows.length?'\nСписок будет заменён. Неподходящих связей будет удалено — '+lost+'.':''))
+   $('catExample').className='notice good';$('catApply').disabled=false
+  }catch(e){set('catExample',e.message);$('catExample').className='notice warning'}
+ }
+ function mapSheet(num){
+  const ws=sourceBook.worksheets[Number($('catSheet').value)]
+  const {n}=worksheetHeader(ws),header=num||n||1,box=$('catMap')
+  box.replaceChildren()
+  let titles=[]
+  for(let i=1;i<=Math.min(ws.columnCount,150);i++)titles.push(readCell(ws.getRow(header).getCell(i)))
+  function select(k,label,choices,value,fn,wide=false){
+   let l=el('label',wide?'wide':'',label),s=el('select');s.id=k
+   choices.forEach(([t,v])=>s.add(new Option(t,String(v))));s.value=String(value);s.onchange=fn;l.append(s);box.append(l)
+  }
+  select('catHeader','Строка заголовков',Array.from({length:Math.min(ws.rowCount,50)},(_,i)=>[i+1,i+1]),header,e=>mapSheet(Number(e.target.value)),true)
+  const entries=[['Не задано',0],...titles.map((s,i)=>[(i+1)+' · '+(s||'Без названия'),i+1])]
+  const normalized=titles.map(heading)
+  for(let k of keys){
+   const col=aliases[k].map(a=>normalized.indexOf(a)).find(i=>i>=0)
+   select('map_'+k,fields[k],entries,col==null?0:col+1,previewRows)
+  }
+  previewRows()
+ }
+ $('catPick').onclick=()=>$('catFile').click()
+ $('catFile').onchange=async e=>{
+  let f=e.target.files[0];e.target.value='';if(!f)return
+  clearPreview();note('Читаю Excel…')
+  try{
+   let wb=new ExcelJS.Workbook();await wb.xlsx.load(await f.arrayBuffer())
+   if(!wb.worksheets.length)throw Error()
+   sourceBook=wb
+   let s=$('catSheet');s.replaceChildren()
+   let best=-1
+   wb.worksheets.forEach((ws,i)=>{s.add(new Option(ws.name,String(i)));let h=worksheetHeader(ws);if(h.score>best){best=h.score;s.value=String(i)}})
+   $('catPreview').hidden=false;mapSheet();note()
+  }catch(e){clearPreview();note('Не удалось открыть список. Сохраните таблицу в формате XLSX без пароля.',true)}
+ }
+ $('catSheet').onchange=()=>mapSheet()
+ $('catCancel').onclick=()=>{clearPreview();note()}
+ $('catApply').onclick=async()=>{
+  if(!preview||rows.length&&!confirm('Заменить локальный список? Останутся связи только с неизменившимися позициями.'))return
+  rows=preview;reindex();clearPreview();$('format').value='catalog';refreshed();note('Справочник загружен. Сверьте предложенные совпадения.');await save()
+ }
+ $('catTemplate').onclick=async()=>{
+  let wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('Номенклатура')
+  ws.columns=keys.map((k,i)=>({header:fields[k],width:[20,52,24,16,24,26][i],style:{numFmt:'@'}}))
+  ws.getRow(1).height=27;ws.getRow(1).eachCell(c=>{c.font={bold:true,color:{argb:'FFFFFFFF'}};c.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF1F537F'}};c.alignment={vertical:'middle',horizontal:'center'}})
+  ws.views=[{state:'frozen',ySplit:1}]
+  download(new Blob([await wb.xlsx.writeBuffer()],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),'Справочник_1С.xlsx')
+ }
+ $('catBackup').onclick=()=>download(new Blob([JSON.stringify(snapshot())],{type:'application/json'}),'Номенклатура_и_связи.json')
+ $('catRestore').onclick=()=>$('restoreFile').click()
+ $('restoreFile').onchange=async e=>{
+  let file=e.target.files[0];e.target.value='';if(!file)return
+  try{
+   const obj=JSON.parse(await file.text())
+   if(!confirm('Восстановить справочник и связи из копии вместо текущих?'))return
+   restoreData(obj);clearPreview();$('format').value=rows.length?'catalog':'form';refreshed();note('Копия восстановлена.');await save()
+  }catch{note('Не удалось прочитать копию. Выберите JSON, сохранённый в этом приложении.',true)}
+ }
+ $('catClear').onclick=async()=>{
+  if(!confirm('Удалить все товары и сохранённые связи только из сканера на этом устройстве?'))return
+  rows=[];links.clear();clearPreview();reindex();$('format').value='form';refreshed();note('Справочник очищен.');await save()
+ }
+ $('format').onchange=()=>{$('confirmed').checked=false;check()}
+ $('catOpen').disabled=true
+ return {start,update,counts,problems,asOneC}
+})()
+
+
+;render();catalog.start()

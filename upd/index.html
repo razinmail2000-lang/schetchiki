@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#193e61"><title>Сканер УПД · Бухгалтерия 3.0</title>
+<link rel="icon" href="data:,"><meta name="theme-color" content="#193e61"><title>Сканер УПД · Бухгалтерия 3.0</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#192f45;background:#f1f5f9;font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;padding-bottom:110px}
 header{background:#183c5e;color:white}.bar,main{max-width:1230px;margin:auto;padding:0 24px}.bar,.flex,.spread{display:flex;align-items:center;gap:10px}.bar,.spread{justify-content:space-between}.bar{min-height:84px}
@@ -35,10 +35,43 @@ summary{cursor:pointer;color:#285476;font-weight:600;padding:6px 0}.check{margin
 progress{width:100%;height:7px;accent-color:#168172}.footnote{margin:16px 0 0;padding-top:12px;border-top:1px solid #e3ebf0}.footnote span{font-size:13px;color:#577189}
 @media(max-width:850px){main{grid-template-columns:minmax(0,1fr);margin:14px auto;gap:14px;max-width:680px}#left{position:static;max-height:none;overflow:visible}.bar,main{padding:0 13px}.bar{min-height:73px}.card{padding:15px}.empty{min-height:183px;padding:14px;margin:12px 0}.scan{width:80px;height:74px}.empty p{font-size:13px}.logo{width:33px;height:33px}h1{font-size:18px}h2{font-size:17px}header small{font-size:12px}header button{padding:7px 10px;font-size:13px;min-height:37px}.grid{gap:9px}.fields{grid-template-columns:repeat(2,minmax(0,1fr))}#sum{font-size:17px}footer .flex{gap:6px}footer select{width:114px;padding:6px;font-size:13px}footer button{padding:8px 11px;font-size:14px}.save svg{display:none}footer small{font-size:11px}.actions button{font-size:13px}#preview{max-height:30vh}}
 @media(max-width:430px){footer .bar{flex-wrap:wrap;gap:4px;padding-top:6px;padding-bottom:9px}footer .bar>div{display:flex;justify-content:space-between;align-items:center;width:100%}footer select,footer button{flex:1}body{padding-bottom:125px}#right{gap:12px}}
+.catDialog{width:560px;max-width:96vw;max-height:92vh;max-height:92dvh;overflow-y:auto;overscroll-behavior:contain}
+.catDialog>.spread{padding:9px 0;top:-15px;border-bottom:1px solid #e1e9ee}
+.catDialog label,.catDialog details,.catDialog #catAdd,.catDialog #matchSave,.catDialog #catClear{margin-top:11px}
+.catDialog label select{width:100%;margin-top:4px;font-size:15px;display:block;font-weight:400}
+.catDialog summary{padding:11px 1px;border-top:1px solid #dee6ec}
+.catDialog .grid{margin-top:3px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.catActions,.catChips{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-top:12px}
+.catChips:empty,#catWarning:empty{display:none}
+.catActions button{font-size:14px;padding:8px 11px;flex:auto}
+.catDialog .notice{white-space:pre-line}
+#catWarning{color:#945407}
+#catRows,#catLinks,#matchList{max-height:258px;overflow:auto;overflow-wrap:anywhere}
+.catChoice,.catRecord{display:block;width:100%;text-align:left;background:white;border-radius:0;border:0;border-bottom:1px solid #dfe7ed;font-size:14px;font-weight:500;line-height:1.45;overflow-wrap:anywhere;padding:10px 5px}
+.catChoice small,.catRecord small{display:block;font-size:12px;font-weight:400}
+.catChoice[aria-pressed=true]{background:#e8f4ff;color:#194775}
+.catRecord .del{display:block}
+.mapping{border:1px solid #dbe5ed;background:#f7fafc;padding:11px;border-radius:11px;margin:6px 0;overflow-wrap:anywhere;font-size:14px}
+.mapping p{margin:4px 0}
+.mapping small{display:block}
+.mapping .ghost{flex-shrink:0}
+.catChips button,.badge{display:inline-block;font-size:12px;padding:5px 8px;line-height:1.35;min-height:0;font-weight:600;border-radius:7px;border:0}
+.sure{color:#066554;background:#e1f4ec}
+.maybe{color:#845508;background:#fff0d3}
+.missing{color:#9e342c;background:#fce8e7}
+#selectCard{border-radius:11px;background:#f4f8fc;padding:12px;margin:12px 0}
+#picked{font-weight:600;overflow-wrap:anywhere}
+#catExample,#catSummary,#catNote,#matchOriginal,#converted{font-size:14px}
+#matchSave{width:100%}
+#catNote{position:sticky;bottom:0}
+@media(max-width:450px){.catDialog{padding:12px}.catDialog>.spread{top:-12px}.catDialog .grid{gap:7px}.catDialog .catActions button{font-size:13px}.catChips{gap:5px}.catDialog input,.catDialog label select{font-size:16px}}
+
+@media(max-width:450px){#catMap.grid{grid-template-columns:1fr}#catMap label{margin-top:4px}#catMap select{min-height:39px;padding:6px 9px}}
+
 </style><link rel="manifest" href="./app.webmanifest"><link rel="apple-touch-icon" href="./icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"></head>
 <body><header><div class="bar"><div class="flex">
 <svg class="logo" viewBox="0 0 40 40"><path d="M3 13V4h10M27 4h10v9M3 27v9h10m14 0h10v-9M12 12h16M8 20h24M12 28h10" stroke-width="2.7"/></svg>
-<div><h1>Сканер УПД</h1><small>1С:Бухгалтерия 3.0 · Тест 0.2.1</small></div></div><button id="reset">＋ Новый УПД</button></div></header>
+<div><h1>Сканер УПД</h1><small>1С:Бухгалтерия 3.0 · Тест 0.3.0</small></div></div><button id="reset">＋ Новый УПД</button></div></header>
 <main><section class="card" id="left">
 <div class="spread"><h2>Страницы</h2><span class="tag" id="count">0</span></div>
 <div class="empty" id="empty">
@@ -50,7 +83,7 @@ progress{width:100%;height:7px;accent-color:#168172}.footnote{margin:16px 0 0;pa
 <div class="spread"><button class="ghost" id="readQR">＋ Отдельное фото QR</button><small id="qflag"></small></div>
 <progress id="progress" hidden></progress><div role="status" id="msg"></div>
 <div class="footnote"><p id="offline" class="hint" role="status" style="margin:0 0 8px">Подготовка к работе без интернета…</p><div class="flex"><svg viewBox="0 0 24 24" style="color:#087667"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg><span>Распознавание выполняется на устройстве</span></div>
-<details><summary>Как проверить загрузку в 1С</summary><p class="hint">Сначала сверьте все страницы, реквизиты, номенклатуру и сумму. Выберите «УПД · Excel» и скачайте файл. В тестовой базе откройте «Покупки» → «Поступления (акты, накладные, УПД)» → «Загрузить» → «Из файла». Названия команд зависят от релиза. Проверьте заполнение до записи.</p><p class="hint">Если программа не узнает форму, используйте «Товары · Excel» для сопоставления колонок, где это доступно. Цены указаны без НДС. Файл не подписан и не заменяет оригинал.</p></details><details><summary>О приложении</summary><p class="hint">Тестовая версия 0.2.1 для товарных УПД в рублях без акциза. Поддерживаются фото, сканы и текстовые PDF с таблицей УПД. Проверьте адреса и заполните пропуски вручную. Продолжения листов без собственного QR привязываются к открытому документу. Повтором считается идентичный файл. Программа не подключена к базе 1С.</p>
+<details><summary>Как проверить загрузку в 1С</summary><p class="hint">Формат «Для 1С» создаёт таблицу с кодами, артикулами и единицами из вашего справочника. На втором листе видны исходные позиции и коэффициенты. «УПД» и «Товары УПД» сохраняют данные поставщика.</p><p class="hint">Сначала сверьте все страницы, реквизиты, номенклатуру и сумму. Выберите «УПД · Excel» и скачайте файл. В тестовой базе откройте «Покупки» → «Поступления (акты, накладные, УПД)» → «Загрузить» → «Из файла». Названия команд зависят от релиза. Проверьте заполнение до записи.</p><p class="hint">Если программа не узнает форму, используйте «Товары · Excel» для сопоставления колонок, где это доступно. Цены указаны без НДС. Файл не подписан и не заменяет оригинал.</p></details><details><summary>О приложении</summary><p class="hint">Тестовая версия 0.3.0 для товарных УПД в рублях без акциза. Поддерживаются фото, сканы и текстовые PDF с таблицей УПД. Проверьте адреса и заполните пропуски вручную. Продолжения листов без собственного QR привязываются к открытому документу. Повтором считается идентичный файл. Программа не подключена к базе 1С.</p>
 <details><summary>Компоненты и лицензии</summary><pre style="font:11px/1.35 monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:200px;overflow:auto">PDF.js (Mozilla), ZXing-C++, Tesseract OCR, Tesseract.js, tessdata, jsQR — Apache 2.0.
 jsQR exposes the detected grid for extra alignment. The Tesseract.js worker uses local language codes.
 ExcelJS — Copyright (c) 2014-2019 Guyon Roche.
@@ -585,15 +618,61 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 </pre></details></details></div>
 </section>
-<div id="right"><section class="card"><div class="spread"><h2>Реквизиты УПД</h2><small>Статус 1 · ₽</small></div><div class="grid" id="details"></div></section>
+<div id="right"><section class="card" id="inventory">
+<div class="spread"><h2>Номенклатура 1С</h2><button class="ghost" id="catOpen">Загрузить</button></div>
+<p class="hint" id="catStatus">Добавьте справочник Excel или введите товар вручную.</p>
+<div id="catStats" class="catChips"></div>
+<div class="hint" id="catWarning" role="status"></div>
+</section>
+<section class="card"><div class="spread"><h2>Реквизиты УПД</h2><small>Статус 1 · ₽</small></div><div class="grid" id="details"></div></section>
 <section class="card"><div class="spread"><h2 id="goods">Товары</h2><button class="ghost" id="add">＋ Строка</button></div><p class="hint" id="hint">После сканирования здесь появятся позиции выбранной страницы.</p><div id="items"></div></section>
 <section class="card"><h2>Сверка документа</h2><div class="grid"><label>Итого на последнем листе, ₽<input id="control" inputmode="decimal" placeholder="По оригиналу"></label><label>Строк во всём УПД<input id="amount" inputmode="numeric" placeholder="По желанию"></label></div>
 <div id="checks" class="notice"></div><label class="check"><input type="checkbox" id="confirmed">Сверил все страницы, реквизиты, товары и суммы с оригиналом</label>
-<p class="hint">Перед закрытием скачайте файл. При обновлении страницы данные будут удалены.</p></section>
+<p class="hint">Перед закрытием скачайте файл. При обновлении страницы текущий документ будет удалён. Справочник хранится отдельно.</p></section>
 </div></main>
-<footer><div class="bar"><div><small id="summary">Всего по документу</small><strong id="sum">0,00 ₽</strong></div><div class="flex"><select id="format" aria-label="Формат выгрузки"><option value="form">УПД · Excel</option><option value="table">Товары · Excel</option></select><button class="save" id="export"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Скачать</button></div></div></footer>
+<footer><div class="bar"><div><small id="summary">Всего по документу</small><strong id="sum">0,00 ₽</strong></div><div class="flex"><select id="format" aria-label="Формат выгрузки"><option value="form">УПД · Excel</option><option value="table">Товары УПД</option><option value="catalog">Для 1С · Excel</option></select><button class="save" id="export"><svg viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg>Скачать</button></div></div></footer>
 <dialog id="zoom"><div class="spread"><button id="smaller">−</button><button id="bigger">＋</button><button id="close">Закрыть</button></div><img id="zoomed" alt="Увеличенное фото"></dialog>
 <dialog id="cam"><video playsinline autoplay muted id="video"></video><div class="spread"><button id="cancel">Отмена</button><button class="primary" id="snap">Снять страницу</button></div></dialog>
+
+<dialog id="catModal" class="catDialog">
+<div class="spread"><h2>Справочник 1С</h2><button class="ghost" id="catClose">Закрыть</button></div>
+<div id="catSummary" class="notice"></div>
+<p class="hint">Загрузите список из одной базы 1С в формате XLSX. Нужны столбцы «Наименование» и «Единица измерения». Для сопоставления добавьте «Код» и «Артикул». Коды с нулями в начале сохраняйте как текст.</p>
+<div class="catActions"><button class="primary" id="catPick">Выбрать Excel</button><button id="catTemplate">Скачать шаблон</button></div>
+<input id="catFile" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+<div id="catPreview" hidden>
+<label>Лист Excel<select id="catSheet"></select></label>
+<div id="catMap" class="grid"></div>
+<div id="catExample" class="notice"></div>
+<div class="catActions"><button class="primary" id="catApply">Загрузить список</button><button id="catCancel">Отмена</button></div>
+</div>
+<details id="manualNew"><summary>Добавить позицию вручную</summary>
+<div id="manualFields" class="grid"></div><button class="primary" id="catAdd">Добавить в справочник</button>
+</details>
+<details id="catBrowse"><summary>Посмотреть товары</summary><input type="search" id="catFilter" placeholder="Название, код или артикул"><div id="catRows"></div></details>
+<details id="catManage"><summary>Сохранённые соответствия и копия</summary>
+<p class="hint">Справочник и подтверждённые связи хранятся на устройстве в этом браузере. Для переноса на другое устройство сохраните копию вместе со связями. Фотографии и документы в неё не входят.</p>
+<div class="catActions"><button id="catBackup">Сохранить копию</button><button id="catRestore">Открыть копию</button></div>
+<input hidden id="restoreFile" type="file" accept=".json,application/json">
+<div id="catLinks"></div>
+<button id="catClear" class="ghost del">Очистить справочник и связи</button></details>
+<div id="catNote" class="notice" role="status"></div>
+</dialog>
+<dialog id="matchDialog" class="catDialog">
+<div class="spread"><h2>Подбор из 1С</h2><button class="ghost" id="matchClose">Закрыть</button></div>
+<div id="matchOriginal" class="notice"></div>
+<label>Поиск в справочнике<input type="search" id="matchQuery" placeholder="Код, артикул или часть названия"></label>
+<div class="hint" id="matchInfo"></div><div id="matchList"></div>
+<div id="selectCard" hidden>
+<p id="picked"></p>
+<label id="ratioLabel"><span id="ratioHint"></span><input id="ratio" inputmode="decimal" placeholder="Коэффициент пересчёта"></label>
+<div class="notice" id="converted"></div>
+<label class="check"><input type="checkbox" id="remember"><span id="rememberHint"></span></label>
+<button class="save" id="matchSave">Подтвердить</button>
+</div>
+<div id="matchNote" role="status" class="hint"></div>
+<div class="catActions"><button class="ghost" id="matchAdd">Добавить в справочник</button><button class="ghost del" id="matchReset">Снять выбор</button></div>
+</dialog>
 <script defer src="./qr-reader.js"></script>
 <script defer src="./zxing.js"></script>
 <script defer src="./tesseract.js"></script>
