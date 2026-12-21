@@ -1,4 +1,4 @@
-const key='upd-scanner-7c95fa8039dc',files=["app.webmanifest","icon-192.png","icon-512.png","qr.wasm","core.js","ocr-worker.js","eng.traineddata.gz","rus.traineddata.gz","jbig2.wasm","openjpeg.wasm","qcms_bg.wasm","pdf.js","pdf.worker.js","qr-reader.js","zxing.js","tesseract.js","exceljs.js","index.html","scanner.js"]
+const key='upd-scanner-9bd7740bb11b',files=["app.webmanifest","icon-192.png","icon-512.png","qr.wasm","core.js","ocr-worker.js","eng.traineddata.gz","rus.traineddata.gz","jbig2.wasm","openjpeg.wasm","qcms_bg.wasm","pdf.js","pdf.worker.js","qr-reader.js","zxing.js","tesseract.js","exceljs.js","index.html","scanner.js"]
 self.addEventListener('install',e=>e.waitUntil((async()=>{
  const cache=await caches.open(key)
  await cache.addAll(files.map(n=>new Request(new URL(n,self.registration.scope),{cache:'reload'})))

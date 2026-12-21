@@ -625,6 +625,312 @@ async function rereadFooter(c,continued,net,tax,total){
 }
 
 
+// Read an unruled or damaged table by the positions of its printed values.
+// Coordinates use the same 1800-unit page width as the PDF and cell readers.
+const readableItem=a=>!!(a.name?.trim().length>1&&(a.qty||a.price||a.net||a.sum))
+const partyReady=d=>!!(d.seller&&d.buyer&&validInn(d.inn||'')&&validInn(d.binn||'')&&
+ [[d.inn,d.kpp],[d.binn,d.bkpp]].every(([n,k])=>n.length!==10||/^\d{9}$/.test(k||'')))
+function mergeDetails(d,extra){
+ for(const [k,v] of Object.entries(extra))if(v&&(!d[k]||(['inn','binn'].includes(k)&&!validInn(d[k])&&validInn(v))))d[k]=v
+ return d
+}
+function bandBounds(t,continued){
+ const left=t.lines(410,670,8,t.H-6,false,0,.135,.55)
+ const right=t.lines(1000,1230,8,t.H-6,false,0,.135,.54)
+ const common=[]
+ for(const l of left){
+  const r=right.filter(v=>Math.abs(v.y-l.at(1115))<26).sort((a,b)=>Math.abs(a.y-l.at(1115))-Math.abs(b.y-l.at(1115)))[0]
+  if(!r)continue
+  const m=(r.y-l.y)/575
+  let lo=1800,hi=0,hits=0
+  for(let x=0;x<1800;x+=5){
+   const y=l.y+(x-540)*m
+   if(t.ink(x,y)||t.ink(x,y-2)||t.ink(x,y+2)){lo=Math.min(x,lo);hi=x;hits++}
+  }
+  if(hits>=146)common.push({y:l.y,m,lo,hi,hits})
+ }
+ let picks=[]
+ for(let i=1;i<common.length-1;i++){
+  const prev=common[i-1],line=common[i],gap=line.y-prev.y
+  if(gap<8||gap>39||Math.abs(prev.m-line.m)>.045||common[i+1].y-line.y<12)continue
+  const top=common[i-2],head=top&&prev.y-top.y>43&&prev.y-top.y<320
+  const score=(head?160:0)+line.hits+prev.hits-(line.y/t.H)*85
+  picks.push({i,score,gap,top:head?top.y:null})
+ }
+ let best=picks.sort((a,b)=>b.score-a.score)[0]
+ if(!best&&common.length>1&&continued)best={i:0,gap:16}
+ if(!best)return null
+ const {i,gap,top}=best,line=common[i]
+ let end=i+1
+ while(end+1<common.length&&common[end+1].y-common[end].y<150&&common[end+1].y-common[end].y>7)end++
+ const edge=common[end].y
+ return {top,gap,m:line.m,lo:line.lo,hi:line.hi,base:line.y,edge,breaks:common.slice(i,end+1).map(l=>l.y),
+  cols:[{x:line.lo},{x:line.hi}],start:x=>line.y+(x-540)*line.m,
+  y:Math.max(0,line.y-gap-12),bottom:Math.min(t.H,edge+Math.max(40,2*gap))}
+}
+async function sparseRead(c,x,y,width,height,scale=1.8){
+ const k=c.width/1800
+ y=Math.max(0,y);height=Math.min(height,c.height/k-y)
+ if(height<10||width<50)return []
+ const img=crop(c,x*k,y*k,width*k,height*k,scale/k)
+ try{
+  const w=await getOcr()
+  await w.setParameters({tessedit_pageseg_mode:'11',user_defined_dpi:'300',tessedit_char_whitelist:''})
+  const data=(await w.recognize(img,{},{tsv:true,text:false})).data
+  let out=[]
+  for(let str of (data.tsv||'').split('\n')){
+   const a=str.split('\t')
+   if(a[0]!=='5'||!a[11]?.trim())continue
+   const h=Number(a[9])/scale
+   if(h>60||h<2)continue
+   out.push({s:a[11].trim(),x:x+Number(a[6])/scale,y:y+(Number(a[7])+Number(a[9])/2)/scale,w:Number(a[8])/scale,h,conf:Number(a[10])})
+  }
+  return out
+ }finally{img.width=img.height=1}
+}
+function wordLines(words,slope=0){
+ let groups=[]
+ const at=v=>v.y-slope*(v.x-540)
+ for(const v of [...words].sort((a,b)=>at(a)-at(b))){
+  let line=groups.at(-1),y=at(v)
+  if(!line||y-line.y>Math.max(5,Math.min(10,Math.max(line.h,v.h)*.74))){line={y,h:v.h,parts:[]};groups.push(line)}
+  line.y+=(y-line.y)/(line.parts.length+1)
+  line.parts.push(v)
+ }
+ for(let line of groups){
+  line.parts.sort((a,b)=>a.x-b.x)
+  line.txt=line.parts.map(p=>p.s).join(' ').replace(/[|[\]]+/g,' ').replace(/\s+/g,' ').trim()
+ }
+ return groups
+}
+function partiesFromText(words,angle=0){
+ const groups=wordLines(words,angle)
+ const details=pdfDetails(groups.flatMap(g=>g.parts.map(p=>({...p,y:g.y})))).info
+ for(let {txt} of groups){
+  for(let [role,field,prefix] of [['продав','seller',''],['покупат','buyer','b']]){
+   const at=txt.toLowerCase().indexOf(role)
+   if(at<0)continue
+   const ids=txt.replace(/(\d)\s+(?=\d)/g,'$1').match(/(?:^|\D)(\d{12}|\d{10})(?:\s*[/\\|]\s*(\d{9}))?(?!\d)/)
+   if(ids&&validInn(ids[1])){
+    details[prefix+'inn']=ids[1]
+    if(ids[2])details[prefix+'kpp']=ids[2]
+   }
+   if(ids||/инн|кпп/i.test(txt))continue
+   let name=txt.slice(at).replace(/^(?:продавец|покупатель)\s*[:.]?\s*/i,'').replace(/\s*\(\d+[а-я]?\)\s*$/i,'')
+   if(/^(?:ООО|ИП|АО|ОАО|ПАО|ЗАО|индивидуальный|общество)\s+/i.test(name)&&!details[field])details[field]=party(name)
+  }
+ }
+ return details
+}
+const trimToken=s=>s.replace(/^[|()[\]_=«»"‘’~:;]+|[|()[\]_=«»"‘’~:;]+$/g,'').trim()
+function numericTokens(parts){
+ let numbers=[]
+ for(let p of parts){
+  let raw=trimToken(p.s).replace(/\s/g,'').replace(/([.,]\d+)[.,]$/,'$1')
+  if(!/^\d+(?:[.,]\d+)?$/.test(raw))continue
+  const prev=numbers.at(-1)
+  if(prev&&/^\d{1,3}$/.test(prev.raw)&&/^\d{3}(?:[.,]\d+)?$/.test(raw)&&p.x-prev.end<Math.max(5,p.h*.85)){
+   prev.raw+=raw;prev.end=p.x+p.w;prev.value=numberVal(prev.raw)
+  }else numbers.push({raw,value:numberVal(raw),x:p.x,end:p.x+p.w})
+ }
+ return numbers
+}
+function extractTextRows(words,slope=0){
+ const groups=wordLines(words,slope),hits=[]
+ const result={items:[],total:'',printedNet:'',printedTax:''}
+ const known={'006':'м','055':'м²','113':'м³','112':'л','166':'кг','796':'шт','168':'т','778':'упак'}
+ const amount=v=>/^\d+[.,]\d{2}$/.test(v.raw)
+ for(let [idx,g] of groups.entries()){
+  let parts=g.parts,n=numericTokens(parts.filter(p=>p.x>210))
+  if(/итого|всего\s*(?:к оплате|по)/i.test(g.txt)){
+   let m=n.filter(amount)
+   if(m.length)result.total=m.at(-1).value
+   if(m.length>=3){result.printedNet=m.at(-3).value;result.printedTax=m.at(-2).value}
+   continue
+  }
+  let rateText=g.txt.match(/(?:^|\D)(\d{1,2})\s*%/),exempt=/без\s*ндс/i.test(g.txt)
+  let rate=exempt?'без':rateText?.[1]||''
+  const taxMarker=parts.find(p=>p.s.includes('%'))
+  if(taxMarker)n=n.filter(v=>Math.abs(taxMarker.x-v.end)>5||v.raw!==rate)
+  const count=exempt?4:5
+  if(n.length<count||!/[а-яa-z]{2}/i.test(g.txt))continue
+  let choices=[]
+  for(let i=0;i<=n.length-count;i++){
+   let slice=n.slice(i,i+count)
+   let [q,p,net,tax,sum]=slice
+   if(exempt){sum=tax;tax={value:'0'}}
+   if(q.x<270||q.x>1060||sum.x<630||!dec(q.value))continue
+   if(taxMarker&&(net.x>taxMarker.x||sum.x<taxMarker.x))continue
+   const matchesNet=Math.abs(money(dec(q.value)*dec(p.value))-dec(net.value))<.011
+   const matchesSum=money(dec(net.value)+dec(tax.value))===dec(sum.value)
+   let cents=slice.slice(1).filter(amount).length
+   if(cents<count-2&&!matchesNet&&!matchesSum)continue
+   if(!matchesNet&&!matchesSum&&(!rate||cents<count-1))continue
+   choices.push({q,p,net,tax,sum,score:cents+4*matchesNet+5*matchesSum})
+  }
+  const picked=choices.sort((a,b)=>b.score-a.score)[0]
+  if(!picked)continue
+  const {q,p,net,tax,sum}=picked
+  const left=parts.filter(o=>o.x<q.x-1).map(o=>({...o,s:trimToken(o.s)})).filter(o=>o.s&&!/^[-—–.]+$/.test(o.s))
+  const ui=left.findLastIndex(o=>o.x>q.x*.52&&/^(шт|м[²³23]?|кг|т|упак|л|пог\.?м|компл|пар|рул|усл)\.?$/i.test(o.s))
+  const oi=left.findLastIndex(o=>o.x>q.x*.5&&/^\d{3}$/.test(o.s)&&o.x<=(left[ui]?.x??q.x))
+  let okei=left[oi]?.s||'',unit=left[ui]?.s||known[okei]||''
+  let nameEnd=oi>=0?oi:ui>=0?ui:left.length
+  let nameParts=left.slice(0,nameEnd)
+  let code='',pos=''
+  if(nameParts.length>=2&&/^\d{1,4}$/.test(nameParts[0].s)&&nameParts[0].x<270)pos=nameParts.shift().s
+  else if(nameParts.length>=2&&nameParts[0].x<230&&(nameParts[1].x-nameParts[0].x-nameParts[0].w>22||/^\d{1,4}$/.test(nameParts[1].s))){
+   code=nameParts.shift().s
+   if(nameParts.length>=2&&/^\d{1,4}$/.test(nameParts[0].s))pos=nameParts.shift().s
+  }
+  if(!nameParts.length||!nameParts.some(o=>/[а-яa-z]{2}/i.test(o.s)))continue
+  let name=nameParts.map(o=>o.s).join(' ')
+  let a={name,code,pos,okei,unit,qty:q.value,price:p.value,net:net.value,tax:tax.value,sum:sum.value,rate,uncertain:true}
+  hits.push({a,idx,x:nameParts[0].x,end:left[nameEnd]?.x??q.x-30,coords:{y:g.y,q:q.x,p:p.x,sum:sum.x}})
+ }
+ for(const hit of hits){
+  let {a,idx,x,end}=hit
+  for(let i=idx+1;i<groups.length&&i<=idx+12;i++){
+   let line=groups[i]
+   if(line.y-groups[i-1].y>27||hits.some(h=>h.idx===i)||/итого|оплате|всего|руководител|основание|подпис/i.test(line.txt))break
+   const more=line.parts.filter(v=>v.x>=x-20&&v.x<end-15)
+   if(!more.length||Math.abs(more[0].x-x)>36||line.parts.some(v=>v.x>end+40&&/\d+[.,]\d{2}/.test(v.s)))break
+   a.name+=' '+more.map(v=>v.s.replace(/^[|[\]]+/,'')).join(' ')
+  }
+  ;(result.coords??=[]).push(hit.coords)
+  result.items.push(a)
+ }
+ return result
+}
+
+function headerColumns(t,band){
+ if(!band?.top)return band
+ let xs=[]
+ for(let x=0;x<1800;x+=150){
+  let y=band.start(x+75)
+  const lines=t.lines(y-Math.max(54,Math.min(83,band.gap*3.6)),y+Math.min(14,band.gap*.76),x,x+150,true,-band.m,.34,.66)
+  xs.push(...lines.map(o=>({x:o.at(band.start(o.y)),m:o.m})))
+ }
+ xs=xs.filter(v=>v.x>0&&v.x<1800).sort((a,b)=>a.x-b.x).filter((v,i,arr)=>!i||v.x-arr[i-1].x>8)
+ const l=xs[0]?.x,r=xs.at(-1)?.x
+ if(xs.length>=5&&l<375&&r>1400)return {...band,cols:xs}
+ return band
+}
+async function refineTextRows(c,t,band,other,progress,continued){
+ if(!band?.breaks?.length||!other?.coords?.length)return
+ const f=headerColumns(t,band),cols=f.cols
+ if(cols.length<12||cols.length>27)return
+ const first=other.coords[0]
+ f.name=cols.findIndex((col,j)=>j<=3&&cols[j+11]&&first.q>cols[j+4].x-3&&first.q<cols[j+5].x&&first.p>cols[j+5].x-3&&first.p<cols[j+6].x&&first.sum>cols[j+10].x-3&&first.sum<cols[j+11].x)
+ if(f.name<0)return
+ f.rows=[]
+ for(let point of other.coords){
+  const n=band.breaks.findIndex(y=>y>point.y+2)
+  if(n<1||point.y<band.breaks[n-1]-2||f.rows.at(-1)?.[1]>=band.breaks[n])return
+  f.rows.push([band.breaks[n-1],band.breaks[n]])
+ }
+ const details=await scanPage(c,v=>progress('Уточняю ячейки · '+v.toLowerCase()),false,[],continued,{t,f})
+ if(details.items.length!==other.items.length)return
+ for(let [i,a] of other.items.entries()){
+  const b=details.items[i]
+  if(issues(b))continue
+  if(!issues(a)&&['qty','price','net','sum'].some(k=>dec(a[k])!==dec(b[k])))continue
+  if(!b.name||b.name.length<a.name.length*.65)b.name=a.name
+  if(!b.code)b.code=a.code
+  if(!b.pos)b.pos=a.pos
+  b.uncertain=true
+  other.items[i]=b
+ }
+ const balanced=d=>d.total&&d.printedNet&&d.printedTax&&money(dec(d.printedNet)+dec(d.printedTax))===dec(d.total)
+ if(balanced(details)&&!balanced(other)){
+  for(const key of ['total','printedTax','printedNet'])other[key]=details[key]
+ }
+}
+async function recoverHeader(c,t,band,info,progress){
+ progress('Читаю продавца и покупателя')
+ if(band?.top){
+  const f=headerColumns(t,band)
+  mergeDetails(info,await requisites(c,t,f))
+ }
+ if(partyReady(info))return
+ const h=Math.min(t.H,band?.top||Math.min(560,t.H*.42))
+ const words=await sparseRead(c,60,Math.min(38,h*.08),1280,h-Math.min(38,h*.08),1.7)
+ const extra=partiesFromText(words,band?.m||0)
+ if(values().num||qrDoc||info.num)delete extra.num
+ if(values().date||qrDoc||info.date)delete extra.date
+ mergeDetails(info,extra)
+}
+function textResult(words,m=0){
+ let best,score=-1
+ for(let slope of new Set([m,0,m-.01,m+.01])){
+  const candidate=extractTextRows(words,slope)
+  const quality=candidate.items.reduce((s,a)=>s+(issues(a)?1:6),0)+(candidate.total?0.1:0)
+  if(quality>score){best=candidate;score=quality}
+ }
+ return best
+}
+async function recoverRows(c,t,band,progress){
+ let start=band?band.base-band.gap+1:0,bottom=band?band.bottom:t.H
+ let words=[],result,part=0
+ while(start<bottom-9){
+  const size=band&&!part?123:Math.min(bottom-start,390)
+  const h=Math.min(t.H-start,size)
+  const end=start+h
+  progress('Читаю текст таблицы · часть '+(++part))
+  const batch=await sparseRead(c,0,start,band?1350:1560,h,band?2.1:1.75)
+  words.push(...batch.filter(p=>part===1||p.y>=start+15))
+  result=textResult(words,band?.m||0)
+  if(end>=bottom-2||h<=32||result.items.length&&result.total)break
+  start=end-30
+  words=words.filter(p=>p.y<start+15)
+ }
+ return result||{items:[]}
+}
+async function readDocument(c,progress,first,words=[],continued=false,located=undefined,deep=false){
+ let t=located?.t||sheet(c),f=located===undefined?t.locate(continued):located?.f
+ const info={},sourceInfo=words.length?pdfDetails(words).info:{}
+ const missingParties=first&&!partyReady({...values(),...sourceInfo})
+ let result={items:[],info,total:''}
+ if(f){
+  try{result=await scanPage(c,progress,missingParties,words,continued,located?{t,f}:null)}
+  catch(e){console.warn('Повторяю чтение листа',e)}
+ }
+ mergeDetails(info,result.info||{})
+ const needsRows=!result.items.some(readableItem)
+ const needHeader=missingParties&&!partyReady({...values(),...info})
+ if(needsRows||needHeader||deep){
+  let band=bandBounds(t,continued)
+  if(needsRows||deep){
+   let other=words.length?textResult(words):null
+   if(!other?.items.length){
+    try{
+     other=await recoverRows(c,t,band,progress)
+     if(!other?.items?.length&&band&&(deep||!words.length)){
+      const flat=await recoverRows(c,t,null,progress)
+      if(flat?.items?.length){other=flat;band=null}
+     }
+    }catch(e){console.warn('Не удалось прочитать строки',e)}
+   }
+   if(!words.length&&needsRows&&other?.items?.length){
+    try{await refineTextRows(c,t,band,other,progress,continued)}catch(e){console.warn('Оставляю данные из текста',e)}
+   }
+   if(other?.items.some(readableItem)&&(needsRows||other.items.filter(a=>!issues(a)).length>result.items.filter(a=>!issues(a)).length)){
+    result.items=other.items;result.viaText=true
+    if(!words.length&&other.total&&other.printedTax&&other.printedNet){
+     ;[other.printedNet,other.printedTax]=await rereadFooter(c,continued,other.printedNet,other.printedTax,other.total)
+    }
+    for(let k of ['total','printedTax','printedNet'])if(other[k])result[k]=other[k]
+   }
+  }
+  if(needHeader){
+   try{await recoverHeader(c,t,band,info,progress)}catch(e){console.warn('Не удалось прочитать шапку',e)}
+  }
+ }
+ result.info=info
+ result.issue=!result.items.some(readableItem)?'Не удалось прочитать товары. Нажмите «Распознать ещё раз» под листом или загрузите более чёткий снимок.':result.viaText?'Строки прочитаны по тексту. Сверьте наименования, коды и суммы.':''
+ return result
+}
+
 let pages=[],index=0,busy=false,dirty=false,qrDoc=null
 const page=()=>pages[index],all=()=>pages.flatMap(p=>p.items)
 const fmt=x=>isFinite(x)?x.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2}):'—'
@@ -664,6 +970,7 @@ function issues(a){
  return ''
 }
 function check(){
+ sheetStatus()
  let d=values(),items=all(),audit=auditDocument(items),sum=audit.sums.sum/100,warnings=[]
  $('sum').textContent=fmt(sum)+' ₽';$('summary').textContent=items.length?'Строк '+items.length+' · НДС '+fmt(audit.sums.tax/100)+' ₽':'Всего по документу'
  if(!items.length)warnings.push('Добавьте товары.')
@@ -763,7 +1070,7 @@ async function ingest(files,only=false,rot=false){
     problem(doc?'На странице '+n+' другой УПД. Загрузка этого PDF остановлена.':'Другой номер или дата УПД. Фото пропущено.');break
    }
    if(q){qrDoc=q;fill(q);changed()}
-   if(only||q?.only&&!words.length){
+   if(only||q?.only&&!words.length&&!sheet(c).locate(index>0)){
     if(!q)problem('Код УПД не распознан.');else messages.push('Номер и дата из QR. Фото кода не считается листом.')
     render();continue
    }
@@ -772,7 +1079,7 @@ async function ingest(files,only=false,rot=false){
    if(rot){URL.revokeObjectURL(page().url);pages[index]=p}else{index=pages.push(p)-1}
    added++;render();changed();status('Ищу таблицу')
    try{
-    Object.assign(p,await scanPage(c,status,!values().inn||!values().binn,words,index>0))
+    Object.assign(p,await readDocument(c,status,!partyReady(values()),words,index>0))
     fill(p.info)
     if(details.total){p.total=details.total;p.printedNet=details.printedNet||p.printedNet||'';p.printedTax=details.printedTax||p.printedTax||''}
    }catch(e){console.error(e);p.issue='Не удалось прочитать таблицу. Добавьте строки вручную.'}
@@ -808,6 +1115,62 @@ $('export').onclick=async()=>{
  dirty=false;setMsg('Файл подготовлен. Проверьте его в тестовой базе 1С.')
  }catch(e){console.error(e);setMsg('Не удалось создать файл. Данные остались на экране.',true)}
  finally{lock(false)}
+}
+
+function sheetStatus(){
+ const p=page(),button=$('retryRead'),box=$('readState')
+ button.hidden=box.hidden=!p?.file
+ if(!p?.file)return
+ const n=p.items.filter(readableItem).length
+ const need=!partyReady(values())
+ const counts=n?'Товарных строк на листе — '+n:'Товары не прочитаны'
+ box.textContent=counts+(index===0?(need?' · Проверьте реквизиты':' · Реквизиты заполнены'):'')+(n&&p.items.some(issues)?' · Проверьте строки':p.viaText?' · Сверьте строки с оригиналом':'')
+ box.className='notice '+(!n||p.viaText||p.items.some(issues)||!index&&need?'warning':'good')
+ button.disabled=busy
+}
+$('retryRead').onclick=async()=>{
+ const p=page()
+ if(!p?.file||busy)return
+ lock(true)
+ let c,alt
+ try{
+  const report=t=>{setMsg(t+'…');$('readState').textContent=t+'…'}
+  report('Читаю сохранённый лист')
+  c=await load(p.file)
+  const d=values(),q=await qr(c).catch(()=>null)
+  if(q&&((d.num&&q.num!==d.num)||(d.date&&q.date!==d.date)))return setMsg('Номер или дата отличаются. Проверьте, что это тот же УПД.',true)
+  const sm=document.createElement('canvas'),rect=inspectFrame(c,sm).rect
+  sm.width=sm.height=1
+  let grid=frameGrid(c,rect,index>0)
+  alt=grid?.c||c
+  const result=await readDocument(alt,report,!partyReady(d),[],index>0,grid,true)
+  if(q){fill(q);qrDoc=q}
+  fill(result.info)
+  p.info={...p.info,...result.info}
+  const rows=result.items.filter(readableItem)
+  let added=0
+  if(rows.length&&!p.items.length){
+   p.items=rows;added=rows.length;p.viaText=result.viaText;p.printedRows=rowIdentity(rows)
+  }else if(rows.length===p.items.length){
+   rows.forEach((v,i)=>{
+    const a=p.items[i]
+    if(a.pos&&v.pos&&a.pos!==v.pos)return
+    if(a.code&&v.code&&a.code!==v.code)return
+    if(a.name&&a.name!==v.name&&!(a.pos&&a.pos===v.pos||a.code&&a.code===v.code))return
+    for(const k of ['name','code','pos','unit','okei','qty','rate','price','net','tax','sum']){
+     if((a[k]??'')===''&&v[k]){a[k]=v[k];if(k==='code')a.uncertain=true}
+    }
+   })
+  }
+  for(const key of ['total','printedNet','printedTax']){
+   if(!p[key]&&result[key]){p[key]=result[key];p.detectedTotals??={};p.detectedTotals[key]=result[key]}
+  }
+  p.issue=p.items.some(readableItem)?(p.viaText?'Проверьте строки с оригиналом.':''):result.issue
+  lastTotal();render();changed()
+  const n=p.items.filter(readableItem).length,missing=!partyReady(values())
+  setMsg(!n?'Строки не читаются. Снимите лист ближе, чтобы были видны все колонки, или выберите исходный PDF.':(added?'Добавлено строк — '+added+'. ':'Заполненные поля сохранены. ')+(missing?'Проверьте реквизиты сторон. ':'')+'Сверьте товары и итог с оригиналом.',!n||missing||!!p.viaText)
+ }catch(e){console.warn(e);setMsg('Не удалось прочитать лист повторно. Проверьте ориентацию или выберите исходный PDF.',true)}
+ finally{if(alt)alt.width=alt.height=1;if(c)c.width=c.height=1;lock(false)}
 }
 
 ;const catalog=(()=>{
@@ -1545,7 +1908,8 @@ async function liveTotal(c,t,f,row,j,total,items){
   current=null;document.body.classList.remove('streaming');small.width=1;small.height=1
   lock(false);render()
   const n=pages.length-s.initial
-  if(n>0)setMsg('Добавлено листов — '+n+'. Сверьте строки, реквизиты и итог с оригиналом.'+(s.notice?' '+s.notice:''),!!s.notice)
+  if(n>0&&pages.slice(s.initial).some(p=>!p.items.some(readableItem)))setMsg('На одном из листов не прочитаны товары. Выберите его и нажмите «Распознать ещё раз».',true)
+  else if(n>0)setMsg('Добавлено листов — '+n+'. Сверьте строки, реквизиты и итог с оригиналом.'+(s.notice?' '+s.notice:''),!!s.notice)
   else if(s.notice)setMsg(s.notice,true)
  }
  function close(){
@@ -1650,24 +2014,20 @@ let sample=inspectFrame(video,small),delta=motionBetween(sample,s.last),drift=mo
    if(q&&((inputs.num.value.trim()&&inputs.num.value.trim()!==q.num)||(inputs.date.value.trim()&&inputs.date.value.trim()!==q.date))){
     flag(s,'Другой УПД','Номер или дата отличаются. Завершите текущий документ и откройте новый.');return
    }
-   if(replace&&!grid){flag(s,'Сохранён прежний лист','Таблица не найдена. Приблизьте её и попробуйте ещё раз.');return}
-   if(q&&!grid&&(q.only||!manual)){
-    s.retry=(s.retry||0)+1;s.unlock=now()+500
-    fill(q);qrDoc=q;changed()
+   if(q?.only&&!grid){
+    s.retry=0;fill(q);qrDoc=q;changed()
     flag(s,'QR прочитан','Получены номер и дата. Теперь покажите лист целиком.');return
    }
-   if(!grid&&!manual){
-    s.retry=(s.retry||0)+1
-    s.unlock=now()+500
-    flag(s,'Таблица не найдена',s.retry===1?'Поднесите лист ближе. Пробую ещё раз.':'Покажите таблицу крупнее. «Считать сейчас» добавит кадр для ручной проверки.')
-    return
+   if(!grid&&!manual&&!q&&!sample.good){
+    s.retry=(s.retry||0)+1;s.unlock=now()+500
+    flag(s,'Таблица не найдена','Приблизьте таблицу или нажмите «Считать сейчас» для чтения текста.');return
    }
-   let result=grid?await scanPage(c,report,!values().inn||!values().binn||replace&&!continuation,[],continuation,grid):{info:{},items:[],total:'',issue:'Таблица не найдена. Проверьте ориентацию или добавьте товары вручную.'}
-   let usable=result.items.some(a=>a.name?.trim().length>1&&(a.qty||a.price||a.net||a.sum))
+   let result=await readDocument(c,report,!partyReady(values())||replace&&!continuation,[],continuation,grid)
+   let usable=result.items.some(readableItem)
    if(replace&&(!usable||result.items.length<prev.items.length||result.items.filter(a=>issues(a)).length>prev.items.filter(a=>issues(a)).length)){
     flag(s,'Сохранён прежний лист','Новый кадр читается хуже. Поднесите телефон ближе.');return
    }
-   if(!usable&&!manual){
+   if(!usable&&!manual&&!q&&!result.info.seller&&!result.info.inn){
     s.retry=(s.retry||0)+1;s.unlock=now()+500;flag(s,'Не удалось прочитать товары','Покажите таблицу крупнее. Для ручной проверки нажмите «Считать сейчас».');return
    }
    s.retry=0
@@ -1689,11 +2049,13 @@ let sample=inspectFrame(video,small),delta=motionBetween(sample,s.last),drift=mo
    const balance=liveBalance()
    $('liveSum').textContent=balance.text;$('liveSum').classList.toggle('warnSum',balance.warning)
    const bad=result.items.filter(a=>issues(a)).length
-   s.warning=balance.warning||!!bad
-   s.notice=!usable?'Проверьте таблицу и добавьте товары вручную.':bad?'Есть строки для проверки.':balance.warning?'Проверьте итоги после сканирования.':''
-   waitFlip(s,sample)
+   const missing=!partyReady(values())
+   s.warning=!usable||balance.warning||!!bad||missing||!!result.viaText
+   s.notice=!usable?'Товары не прочитаны. Нажмите «Переснять лист» или после «Готово» выберите «Распознать ещё раз».':bad?'Проверьте строки.':balance.warning?'Проверьте итоги.':missing?'Проверьте реквизиты сторон.':result.viaText?'Строки прочитаны по тексту. Сверьте с оригиналом.':''
+   if(!usable)$('liveSum').textContent=''
+   waitFlip(s,sample,!usable)
    if(valid(s)){
-    say('Лист '+pages.length+(replace?' обновлён':' добавлен'), (usable?'Строк — '+p.items.length+'. ':'')+(s.notice||'Можно перевернуть страницу.'),!usable?'error':s.warning?'review':'done',1)
+    say(!usable?'На листе нет распознанных товаров':'Лист '+pages.length+(replace?' обновлён':' добавлен'), (usable?'Строк — '+p.items.length+'. ':'')+(s.notice||'Можно перевернуть страницу.'),!usable?'error':s.warning?'review':'done',1)
     if(usable){
      $('scanMark').hidden=false
      clearTimeout(s.mark);s.mark=setTimeout(()=>$('scanMark').hidden=true,780)
