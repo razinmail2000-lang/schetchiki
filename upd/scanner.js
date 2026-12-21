@@ -292,23 +292,23 @@ function itemName(ru,en,alt){
  if(article)v=v.replace(/[А-ЯA-Z]{2,6}(?:\.\d+){2,}\.[А-ЯA-Z0-9$]+$/u,article[0])
  return v.replace(/([0-9])m\)/g,'$1м)').replace(/([А-Яа-я])\s+РЕХ-([аa])/g,'$1 PEX-a')
 }
-async function scanPage(c,progress,first,words=[],continued=!first){
- let t=sheet(c),f=t.locate(continued),items=[],info={},total=''
+async function scanPage(c,progress,first,words=[],continued=!first,located=null){
+ let t=located?.t||sheet(c),f=located?.f||t.locate(continued),items=[],info={},total=''
  if(!f)return {items,info,total,issue:'Не нашёл сетку УПД. Проверьте ориентацию или добавьте позиции вручную.'}
  if(first){progress('Читаю реквизиты');info=await requisites(c,t,f)}
- let j=f.name
+ let j=f.name,printedNet='',printedTax=''
  for(let row of f.rows){
   progress('Читаю строку '+(items.length+1)+' из '+f.rows.length)
   const direct=pdfRow(words,f,row)
   if(direct?.item){items.push(direct.item);continue}
-  if(direct?.total){total=direct.total;break}
+  if(direct?.total){total=direct.total;printedNet=direct.printedNet;printedTax=direct.printedTax;break}
   const get=(i,chars='',mode=7)=>recognize(cell(c,t,f,row,i+j),mode,chars)
   const val=async i=>numberVal(await get(i,digits))
   let qty=await val(4),price=await val(5),net=await val(6),tax=await val(9),sum=await val(10)
   let ru=await recognize(patch(c,t,f,row,j),6)
-  if(/всего\s*(к оплате|по)|итого/i.test(ru)){total=sum;break}
+  if(/всего\s*(к оплате|по)|итого/i.test(ru)){total=sum;printedNet=net;printedTax=tax;break}
   if(!qty&&!price&&!net&&!sum&&!ru)continue
-  if(!qty&&!price&&sum&&(!ru||/оплате|всего/i.test(ru))){total=sum;break}
+  if(!qty&&!price&&sum&&(!ru||/оплате|всего/i.test(ru))){total=sum;printedNet=net;printedTax=tax;break}
   let en=await get(0,'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz,.()/0123456789 -',6)
   let rate=(await get(8,'0123456789%')).replace(/\D/g,'')
   if(!rate&&dec(net)>0&&tax)rate=String(Math.round(100*dec(tax)/dec(net)))
@@ -318,7 +318,17 @@ async function scanPage(c,progress,first,words=[],continued=!first){
   let rating={};let code=j>=2?(await recognize(cell(c,t,f,row,0),7,'',rating)).replace(/[^\p{L}\d]+$/gu,''):''
   let pos=j?(await get(-1,'0123456789')):''
   if(!price&&qty&&net&&dec(qty)>0)price=numberVal(money(dec(net)/dec(qty)))
-  let orig=patch(c,t,f,row,j);let alt=await recognize(crop(orig,0,0,orig.width,orig.height,.72),6);items.push({uncertain:j>=2&&(!code||rating.conf<83),name:itemName(ru,en,alt),pos,code,unit,okei,qty,price,rate,net,tax,sum})
+  let orig=patch(c,t,f,row,j)
+  if(located&&/\d[. ]\d{2}[. ]\d{2,}/.test(ru)&&!/[A-Z]{2,6}(?:\.\d+){2,}\.[A-Z0-9]+$/.test(en)){
+   let other=await recognize(crop(clean(orig),0,0,orig.width,orig.height,.85),6,'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz,.()/0123456789 -')
+   if(/[A-Z]{2,6}[ .]\d+(?:\.\d+)+\.[A-Z0-9]+$/.test(other)){
+    en=other.replace(/([A-Z]{2,6}) (\d+(?:\.\d+)+\.[A-Z0-9]+)$/,'$1.$2')
+    const article=en.match(/[A-Z]{2,6}(?:\.\d+){2,}\.[A-Z0-9]+$/)?.[0]
+    if(article)ru=ru.replace(/[А-ЯA-Z]{2,6}[ .]\d+(?:[. ]\d+){1,}(?:\.[А-ЯA-Z0-9$]+)?$/u,article)
+   }
+  }
+  let alt=await recognize(crop(orig,0,0,orig.width,orig.height,.72),6);items.push({uncertain:j>=2&&(!code||rating.conf<83),name:itemName(ru,en,alt),pos,code,unit,okei,qty,price,rate,net,tax,sum})
+  if(located)await liveCheck(c,t,f,row,j,items.at(-1))
  }
  if(!total&&f.rows.length){
   let y=f.rows.at(-1)[1],row=[y,y+f.gap]
@@ -335,8 +345,16 @@ async function scanPage(c,progress,first,words=[],continued=!first){
     readings.push(value)
    }
   }
+  if(!words.length){
+   total=await liveTotal(c,t,f,row,j,total,items)
+   if(total){
+    printedNet=await footerValue(c,t,f,row,j+6)
+    printedTax=await footerValue(c,t,f,row,j+9)
+    ;[printedNet,printedTax]=await rereadFooter(c,continued,printedNet,printedTax,total)
+   }
+  }
  }
- return {items,info,total,issue:items.length?'':'Проверьте таблицу и добавьте товары вручную.'}
+ return {items,info,total,printedNet,printedTax,issue:items.length?'':'Проверьте таблицу и добавьте товары вручную.'}
 }
 
 
@@ -399,8 +417,8 @@ function pdfDetails(words){
  let address=txt.match(new RegExp(label+' *:[^\\n]*\\n *Адрес *: *([^\\n]+)','i'))?.[1]
  if(address)info[addr]=address.replace(/\s*\(\d+[а-я]?\)\s*$/i,'')
  }
- let sum=txt.split('\n').filter(l=>/всего к оплате/i.test(l)).at(-1)?.match(/\d[\d ]*[.,]\d{2}/g)?.at(-1)
- return {info,total:sum?numberVal(sum):''}
+ let amounts=txt.split('\n').filter(l=>/всего к оплате/i.test(l)).at(-1)?.match(/\d[\d ]*[.,]\d{2}/g)||[]
+ return {info,total:amounts.length?numberVal(amounts.at(-1)):'',printedNet:amounts.length>=3?numberVal(amounts.at(-3)):'',printedTax:amounts.length>=3?numberVal(amounts.at(-2)):''}
 }
 function pdfRow(words,f,row){
  let j=f.name
@@ -415,7 +433,7 @@ function pdfRow(words,f,row){
  let get=i=>(cells[j+i]||[]).sort((a,b)=>Math.abs(a.y-b.y)<3?a.x-b.x:a.y-b.y).map(v=>v.s).join(' ').replace(/\s+/g,' ').trim()
  const val=i=>numberVal(get(i).replace(/\s/g,''))
  const name=get(0),sum=val(10)
- if(/всего к оплате|^итого/i.test(name)&&sum)return {total:sum}
+ if(/всего к оплате|^итого/i.test(name)&&sum)return {total:sum,printedNet:val(6),printedTax:val(9)}
  const rate=/без/i.test(get(8))?'без':get(8).replace(/[ %]/g,'')
  let a={name,code:j>=2?get(-j):'',pos:get(-1),unit:get(3),okei:get(2),qty:val(4),price:val(5),net:val(6),rate,tax:rate==='без'?'0':val(9),sum}
  return a.name&&a.qty&&a.price&&a.net&&a.sum&&a.rate&&a.tax?{item:a}:null
@@ -510,7 +528,103 @@ async function matchedWorkbook(d,items){
  return new Blob([await wb.xlsx.writeBuffer()],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})
 }
 
-let pages=[],index=0,busy=false,dirty=false,qrDoc=null,stream=null
+const auditFields=[['net','controlNet','printedNet','Без НДС'],['tax','controlTax','printedTax','НДС'],['sum','control','total','К оплате']]
+function auditTable(){
+ let box=$('audit')
+ for(let [key,id,prop,label] of auditFields){
+  const row=document.createElement('div')
+  row.className='auditRow'
+  row.innerHTML='<div><b>'+label+'</b><span id="'+id+'Calc"></span></div><label><input inputmode="decimal" autocomplete="off" placeholder="По УПД" id="'+id+'" aria-label="'+label+' на последнем листе"></label><strong id="'+id+'Diff"></strong>'
+  box.append(row)
+  $(id).oninput=()=>{if(pages.length)pages.at(-1)[prop]=$(id).value;changed()}
+ }
+}
+function lastTotal(){
+ for(let [,id,prop] of auditFields)$(id).value=pages.at(-1)?.[prop]||''
+}
+function auditDocument(items){
+ const errors=[],missing=[],sums={}
+ const strictValue=v=>/^\d+(?:[,.]\d{1,2})?$/.test(String(v??'').replace(/\s/g,''))
+ const cents=v=>Math.round(dec(v)*100)
+ const actual=pages.at(-1)
+ for(let [key,id,prop,title] of auditFields){
+  let raw=$(id).value.trim(),ok=items.every(a=>strictValue(a[key]))
+  let n=ok?items.reduce((s,a)=>s+cents(a[key]),0):NaN
+  sums[key]=n
+  $(id+'Calc').textContent=items.length?fmt(n/100):'—'
+  let diff=$(id+'Diff')
+  diff.textContent='—';diff.className='';$(id).removeAttribute('aria-invalid')
+  if(!items.length)continue
+  if(!raw){
+   missing.push(title)
+   if(key==='sum'||actual?.detectedTotals?.[prop])errors.push('Укажите «'+title+'» с последнего листа.')
+  }else if(!strictValue(raw)||!Number.isSafeInteger(cents(raw))){
+   errors.push('Проверьте «'+title+'» в УПД.');diff.textContent='Формат';diff.className='badDiff'
+  }else if(!ok||!Number.isSafeInteger(n)){
+   errors.push('Проверьте «'+title+'» в строках.');diff.textContent='Строки';diff.className='badDiff'
+  }else{
+   const delta=n-cents(raw)
+   diff.textContent=(delta>0?'+':'')+fmt(delta/100)
+   diff.className=delta?'badDiff':'okDiff'
+   if(delta)errors.push('«'+title+'» расходится на '+fmt(Math.abs(delta)/100)+' ₽.')
+  }
+  if(diff.className==='badDiff')$(id).setAttribute('aria-invalid','true')
+ }
+ if(items.length&&Number.isFinite(sums.net+sums.tax+sums.sum)&&sums.net+sums.tax!==sums.sum)errors.push('Сумма без НДС и НДС по строкам не дают итог к оплате.')
+ let msg=!items.length?'':errors[0]||(!missing.length?'Все три итога совпали.':'К оплате совпадает. Проверьте вручную '+missing.map(x=>'«'+x+'»').join(' и ')+'.')
+ return {errors,missing,sums,msg}
+}
+function saveDetected(p){
+ p.detectedTotals={total:p.total||'',printedNet:p.printedNet||'',printedTax:p.printedTax||''}
+}
+function liveBalance(){
+ const a=auditDocument(all()),val=fmt(a.sums.sum/100)+' ₽',gross=$('control').value.trim()
+ const err=a.errors.find(s=>s.startsWith('«К оплате»'))||a.errors.find(s=>!s.startsWith('Укажите'))
+ if(err)return {text:err,warning:true}
+ if(!gross)return {text:'По строкам '+val+' · жду итог УПД',warning:false}
+ if(a.errors.length)return {text:a.errors[0],warning:true}
+ return {text:(a.missing.length?'К оплате совпадает':'Все итоги совпали')+' · '+val,warning:false}
+}
+async function footerValue(c,t,f,row,i){
+ const a=patch(c,t,f,row,i)
+ let found=[]
+ for(let img of [blueFilter(a,2),clean(blueFilter(a,1)),a]){
+  let s=(await recognize(img,7,digits)).trim()
+  if(!/^\d+[.,]\d\d$/.test(s))continue
+  const n=numberVal(s)
+  if(found.includes(n))return n
+  found.push(n)
+ }
+ return found[0]||''
+}
+
+
+async function rereadFooter(c,continued,net,tax,total){
+ const balanced=(n,v)=>n&&v&&money(dec(n)+dec(v))===dec(total)
+ if(!total||(!net&&!tax)||balanced(net,tax))return [net,tax]
+ // Only accept matching printed amounts read at two resolutions. Never use the goods to infer a footer.
+ let prior=null
+ for(let width of [1920,2000]){
+  const im=crop(c,0,0,c.width,c.height,width/c.width)
+  try{
+   const t=sheet(im),f=t.locate(continued)
+   if(!f?.rows?.length)return [net,tax]
+   const y=f.rows.at(-1)[1],row=[y,y+f.gap]
+   const get=async col=>{
+    const v=await recognize(blueFilter(patch(im,t,f,row,f.name+col),2),7,digits)
+    return /^\d+[.,]\d\d$/.test(v)?numberVal(v):''
+   }
+   let n=await get(6),v=await get(9)
+   if(!balanced(n,v))return [net,tax]
+   if(prior&&prior[0]===n&&prior[1]===v)return [n,v]
+   prior=[n,v]
+  }catch{return [net,tax]}finally{im.width=im.height=1}
+ }
+ return [net,tax]
+}
+
+
+let pages=[],index=0,busy=false,dirty=false,qrDoc=null
 const page=()=>pages[index],all=()=>pages.flatMap(p=>p.items)
 const fmt=x=>isFinite(x)?x.toLocaleString('ru-RU',{minimumFractionDigits:2,maximumFractionDigits:2}):'—'
 const setMsg=(s,warning=false)=>{$('msg').className=warning?'warning':'';$('msg').textContent=s}
@@ -549,8 +663,8 @@ function issues(a){
  return ''
 }
 function check(){
- let d=values(),items=all(),net=money(items.reduce((s,a)=>s+dec(a.net),0)),sum=money(items.reduce((s,a)=>s+dec(a.sum),0)),warnings=[]
- $('sum').textContent=fmt(sum)+' ₽';$('summary').textContent=items.length?'Строк '+items.length+' · НДС '+fmt(money(sum-net))+' ₽':'Всего по документу'
+ let d=values(),items=all(),audit=auditDocument(items),sum=audit.sums.sum/100,warnings=[]
+ $('sum').textContent=fmt(sum)+' ₽';$('summary').textContent=items.length?'Строк '+items.length+' · НДС '+fmt(audit.sums.tax/100)+' ₽':'Всего по документу'
  if(!items.length)warnings.push('Добавьте товары.')
  if(pages.some(x=>!x.items.length))warnings.push('На одной из страниц нет товаров. Проверьте этот лист.')
  if(!d.num||!validDate(d.date))warnings.push('Укажите номер и дату УПД.')
@@ -558,12 +672,11 @@ function check(){
  if([[d.inn,d.kpp],[d.binn,d.bkpp]].some(([i,k])=>i.length==10&&!/^\d{9}$/.test(k)))warnings.push('Проверьте КПП организации.')
  if($('amount').value&&dec($('amount').value)!==items.length)warnings.push('Число строк отличается от оригинала.')
  let bad=items.findIndex(issues);if(bad>=0)warnings.push('Строка '+(bad+1)+' — '+issues(items[bad])+'.')
- if(!$('control').value.trim())warnings.push('Укажите итог с последнего листа.')
- else if(money(dec($('control').value))!==sum)warnings.push('Расхождение с оригиналом — '+fmt(money(sum-dec($('control').value)))+' ₽.')
+ warnings.push(...audit.errors)
  let mismatch=catalog.problems();if(mismatch)warnings.push(mismatch)
  let codes=items.flatMap((v,i)=>v.uncertain?[i+1]:[]);let order=items.some((a,i)=>a.pos&&dec(a.pos)!==i+1)
- $('checks').textContent=(!items.length&&!pages.length?'':warnings.join(' ')||'Суммы совпадают. Без НДС '+fmt(net)+' ₽.')+(order?' Проверьте порядок и нумерацию строк.':'')+(codes.length?' Сверьте коды поставщика в строках '+codes.join(', ')+'.':'')
- $('checks').className='notice '+(warnings.length||order||codes.length?'warning':'good')
+ $('checks').textContent=(!items.length&&!pages.length?'':warnings.join(' ')||audit.msg)+(order?' Проверьте порядок и нумерацию строк.':'')+(codes.length?' Сверьте коды поставщика в строках '+codes.join(', ')+'.':'')
+ $('checks').className='notice '+(warnings.length||order||codes.length||audit.missing.length?'warning':'good')
  $('export').disabled=busy||!items.length
  return !warnings.length
 }
@@ -596,7 +709,7 @@ function lock(flag){
  for(let id of ['left','right','reset'])$(id).inert=flag
  check()
 }
-function lastTotal(){$('control').value=pages.at(-1)?.total||''}
+
 function switchPage(step){let i=index+step;if(i<0||i>=pages.length)return;[pages[index],pages[i]]=[pages[i],pages[index]];index=i;lastTotal();render();changed()}
 $('prev').onclick=()=>switchPage(-1);$('next').onclick=()=>switchPage(1)
 $('remove').onclick=()=>{
@@ -605,9 +718,9 @@ $('remove').onclick=()=>{
  setMsg(pages.length?'Проверьте итог на последней странице.':'Реквизиты сохранены. Для другого документа нажмите «Новый УПД».')
 }
 $('add').onclick=()=>{if(!page())pages.push({items:[]});page().items.push({});render();changed();$('items').querySelector('.item:last-child textarea').focus()}
-$('control').oninput=()=>{if(pages.length)pages.at(-1).total=$('control').value;changed()};$('amount').oninput=changed
+auditTable();$('amount').oninput=changed
 $('confirmed').onchange=check
-$('reset').onclick=()=>{if(!pages.length&&!dirty||confirm('Очистить текущий документ и начать новый?')){pages.forEach(p=>p.url&&URL.revokeObjectURL(p.url));pages=[];index=0;qrDoc=null;Object.values(inputs).forEach(i=>i.value='');$('amount').value='';$('control').value='';$('confirmed').checked=false;dirty=false;setMsg('');render()}}
+$('reset').onclick=()=>{if(!pages.length&&!dirty||confirm('Очистить текущий документ и начать новый?')){pages.forEach(p=>p.url&&URL.revokeObjectURL(p.url));pages=[];index=0;qrDoc=null;Object.values(inputs).forEach(i=>i.value='');$('amount').value='';lastTotal();$('confirmed').checked=false;dirty=false;setMsg('');render()}}
 window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=''}}
 const jpeg=c=>new Promise((res,rej)=>c.toBlob(b=>b?res(b):rej(Error('Ошибка фото')),'image/jpeg',.95))
 async function ingest(files,only=false,rot=false){
@@ -660,10 +773,10 @@ async function ingest(files,only=false,rot=false){
    try{
     Object.assign(p,await scanPage(c,status,!values().inn||!values().binn,words,index>0))
     fill(p.info)
-    if(details.total)p.total=details.total
+    if(details.total){p.total=details.total;p.printedNet=details.printedNet||p.printedNet||'';p.printedTax=details.printedTax||p.printedTax||''}
    }catch(e){console.error(e);p.issue='Не удалось прочитать таблицу. Добавьте строки вручную.'}
    if(p.issue)problem('Лист '+(index+1)+'. '+p.issue)
-   lastTotal();render();changed()
+   saveDetected(p);lastTotal();render();changed()
   }catch(e){console.error(e);problem(doc?'Не удалось открыть страницу '+n+' PDF. Проверьте комплектность.':'Не удалось открыть фото. Используйте JPEG или PNG.')}
   finally{if(c){c.width=1;c.height=1}}
  }
@@ -681,14 +794,6 @@ $('rotate').onclick=()=>{if(page()?.file&&(!page().items.length||confirm('Рас
 for(let id of ['files','capture','qfile'])$(id).onchange=e=>{let files=Array.from(e.target.files);e.target.value='';ingest(files,id==='qfile')}
 $('pick').onclick=()=>$('files').click();$('readQR').onclick=()=>$('qfile').click()
 window.ondragover=e=>e.preventDefault();window.ondrop=e=>{e.preventDefault();ingest(e.dataTransfer.files)}
-$('camera').onclick=async()=>{
- if(/iPhone|Android|iPad/.test(navigator.userAgent)||!navigator.mediaDevices)return $('capture').click()
- try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:4096},height:{ideal:3072}},audio:false});$('video').srcObject=stream;$('cam').showModal()}
- catch{setMsg('Камера недоступна. Выберите готовое фото.',true)}
-}
-$('cam').onclose=()=>{stream?.getTracks().forEach(t=>t.stop());$('video').srcObject=null;stream=null}
-$('cancel').onclick=()=>$('cam').close()
-$('snap').onclick=async()=>{let v=$('video');if(!v.videoWidth)return;let a=crop(v,0,0,v.videoWidth,v.videoHeight);$('cam').close();await ingest([await jpeg(a)])}
 $('preview').onclick=()=>{$('zoomed').src=page().url;$('zoomed').style.width='140%';$('zoom').showModal()}
 $('preview').onkeydown=e=>{if(e.key==='Enter')$('preview').click()}
 for(let [id,k] of [['smaller',-40],['bigger',40]])$(id).onclick=()=>{$('zoomed').style.width=Math.max(100,Math.min(600,parseInt($('zoomed').style.width)+k))+'%'}
@@ -1118,5 +1223,451 @@ $('export').onclick=async()=>{
  return {start,update,counts,problems,asOneC}
 })()
 
+
+;const scanAudio = { context: null, search: null, success: null, source: null, owner: null };
+function addScanTone(buffer, offset, duration, frequency, volume) {
+  const rate = buffer.sampleRate, samples = buffer.getChannelData(0);
+  const start = Math.round(offset * rate);
+  for (let i = 0; i < Math.round(duration * rate); i++) {
+    const t = i / rate, phase = 2 * Math.PI * frequency * t;
+    const attack = Math.sin(Math.min(1, t / .008) * Math.PI / 2) ** 2;
+    const release = Math.sin(Math.min(1, (duration - t) / .028) * Math.PI / 2) ** 2;
+    samples[start + i] = volume * attack * release * Math.exp(-19 * t) *
+      (.8 * Math.sin(phase) + .2 * Math.sin(2 * phase));
+  }
+}
+function prepareScanAudio() {
+  try {
+    if (!scanAudio.context) {
+      const context = new (window.AudioContext || window.webkitAudioContext)();
+      const buffer = seconds => context.createBuffer(1, Math.round(seconds * 44100), 44100);
+      scanAudio.search = buffer(.96);
+      addScanTone(scanAudio.search, .12, .075, 720, .16);
+      scanAudio.success = buffer(.285);
+      addScanTone(scanAudio.success, 0, .09, 880, .33);
+      addScanTone(scanAudio.success, .125, .16, 1174.66, .35);
+      scanAudio.context = context;
+    }
+    if (scanAudio.context.state !== 'running') scanAudio.context.resume().catch(() => {});
+  } catch { /* Сканер работает и на устройствах без Web Audio. */ }
+}
+function stopScanAudio() {
+  scanAudio.owner = null;
+  if (scanAudio.source) {
+    scanAudio.source.stop();
+    scanAudio.source.disconnect();
+    scanAudio.source = null;
+  }
+}
+function playScanAudio(buffer, loop) {
+  if (!scanAudio.context || document.hidden) return;
+  try {
+    const source = scanAudio.context.createBufferSource();
+    source.buffer = buffer;
+    source.loop = loop;
+    source.connect(scanAudio.context.destination);
+    source.onended = () => {
+      if (scanAudio.source === source) { source.disconnect(); scanAudio.source = null; }
+    };
+    source.start();
+    scanAudio.source = source;
+  } catch { /* Недоступное аудиоустройство не прерывает распознавание. */ }
+}
+
+function inspectFrame(video,small){
+ const max=512,scale=max/Math.max(video.videoWidth,video.videoHeight)
+ const w=Math.round(video.videoWidth*scale),h=Math.round(video.videoHeight*scale)
+ if(small.width!==w||small.height!==h){small.width=w;small.height=h}
+ const g=small.getContext('2d',{alpha:false,willReadFrequently:true})
+ g.drawImage(video,0,0,w,h)
+ const rgba=g.getImageData(0,0,w,h).data
+ const lum=new Uint8Array(w*h),hist=new Uint32Array(256)
+ for(let i=0;i<lum.length;i++){
+  const p=4*i,v=(rgba[p]+2*rgba[p+1]+rgba[p+2])>>2
+  lum[i]=v;hist[v]++
+ }
+ let white=255,total=0
+ while(white>0&&(total+=hist[white])<w*h*.17)white--
+ const threshold=Math.max(50,white*.68),hor=new Uint16Array(h),vert=new Uint16Array(w)
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  if(lum[y*w+x]>=threshold){hor[y]++;vert[x]++}
+ }
+ function span(profile){
+  const n=profile.length,cut=.48*Math.max(...profile)
+  let a=0,b=n-1
+  while(a<b&&profile[a]<cut)a++
+  while(b>a&&profile[b]<cut)b--
+  return [a,b]
+ }
+ let [x0,x1]=span(vert),[y0,y1]=span(hor)
+ const width=x1-x0+1,height=y1-y0+1
+ const rect={x:x0/w,y:y0/h,w:width/w,h:height/h}
+ const dark=white<95,tooSmall=rect.w<.49||rect.h<.22||width<140||height<70
+ let edges=0,detail=0,whiteCount=0,ink=0,rows=0,cols=0
+ let vertical=new Uint16Array(w)
+ const xMin=Math.max(2,x0+4),xMax=Math.min(w-2,x1-4),yMin=Math.max(2,y0+4),yMax=Math.min(h-2,y1-4)
+ for(let y=yMin;y<yMax;y++){
+  let peak=0
+  for(let x=xMin;x<xMax;x++){
+   let p=y*w+x,l=lum[p],dx=Math.max(lum[p-1],lum[p+1])-l,dy=Math.max(lum[p-w],lum[p+w])-l
+   if(l>threshold)whiteCount++
+   if(l<white*.62)ink++
+   if(Math.max(dx,dy)>white*.10){edges++;detail+=Math.max(dx,dy)}
+   if(Math.max(lum[p-2*w],lum[p+2*w])-l>white*.10)peak++
+   if(Math.max(lum[p-2],lum[p+2])-l>white*.10)vertical[x]++
+  }
+  if(peak>width*.15)rows++
+ }
+ for(let x=xMin;x<xMax;x++)if(vertical[x]>height*.041)cols++
+ const area=Math.max(1,(xMax-xMin)*(yMax-yMin)),contrast=detail/Math.max(1,edges)
+ const signature=new Uint8Array(80*60)
+ for(let j=0;j<60;j++)for(let i=0;i<80;i++){
+  const x=Math.min(w-2,Math.floor(x0+(i+.5)*width/80)),y=Math.min(h-2,Math.floor(y0+(j+.5)*height/60)),p=y*w+x
+  signature[j*80+i]=Math.min(255,Math.round((lum[p]+lum[p+1]+lum[p+w]+lum[p+w+1])*62/Math.max(white,1)))
+ }
+ let clue=''
+ if(dark)clue='Добавьте света или включите фонарик.'
+ else if(tooSmall)clue='Поднесите камеру ближе. В кадре должен быть весь лист.'
+ else if(whiteCount/area<.60||ink/area>.38)clue='Положите лист на однотонную поверхность.'
+ else if(rows<2||cols<3||edges/area<.003)clue='Совместите рамку с листом. В кадре должна быть таблица.'
+ else if(contrast<white*.143)clue='Проверьте фокус и поднесите камеру ближе.'
+ return {rect,signature,clue,good:!clue,white,rows,cols,contrast,w,h,lum}
+}
+function motionBetween(a,b){
+ if(!a||!b||a.w!==b.w||a.h!==b.h)return 1
+ let changes=0,n=0
+ for(let y=4;y<a.h-4;y+=3)for(let x=4;x<a.w-4;x+=3){
+  let i=y*a.w+x;n++
+  if(Math.abs((a.lum[i]-a.white)-(b.lum[i]-b.white))>32)changes++
+ }
+ return changes/n
+}
+function signatureDistance(a,b){
+ if(!a||!b||a.length!==b.length)return 1
+ let changes=0
+ for(let i=0;i<a.length;i++)if(Math.abs(a[i]-b[i])>30)changes++
+ return changes/a.length
+}
+function frameGrid(original,rect,continuation){
+ let working=original
+ const x=Math.max(0,rect.x-.015),y=Math.max(0,rect.y-.016)
+ const wid=Math.min(1-x,rect.w+.03),ht=Math.min(1-y,rect.h+.032)
+ if((wid<.91||ht<.72)&&rect.w>.4&&rect.h>.16)working=crop(original,x*original.width,y*original.height,wid*original.width,ht*original.height)
+ const detect=c=>{const t=sheet(c),f=t.locate(continuation);return f?{c,t,f}:null}
+ let match=detect(working)
+ if(!match&&working!==original){working.width=1;working.height=1;match=detect(original)}
+ return match
+}
+function rowIdentity(items){
+ return items.map(a=>[a.pos,a.code,a.name,a.qty,a.net,a.sum].map(v=>String(v||'').toLowerCase().replace(/[\s.,]/g,'')).join('|')).join('\n')
+}
+function sameSheet(result,p){
+ if(!p.items.length||p.items.length!==result.items.length)return false
+ if(rowIdentity(result.items)===(p.printedRows||rowIdentity(p.items)))return true
+ let hits=0
+ for(let i=0;i<result.items.length;i++){
+  const a=result.items[i],b=p.items[i]
+  if(a.pos&&b.pos&&a.pos!==b.pos)return false
+  let commonName=a.name&&b.name&&a.name.toLowerCase().slice(0,25)===b.name.toLowerCase().slice(0,25)
+  let commonCode=a.code&&a.code===b.code&&a.code!=='-'
+  let commonValue=(a.sum&&a.sum===b.sum)||(a.net&&a.net===b.net)
+  if((commonName||commonCode)&&commonValue)hits++
+ }
+ return hits===result.items.length
+}
+
+function blueFilter(a,strength){
+ const b=crop(a,a.width*.1,0,a.width*.9,a.height),g=b.getContext('2d',{willReadFrequently:true})
+ const img=g.getImageData(0,0,b.width,b.height),p=img.data
+ for(let k=0;k<p.length;k+=4)p[k]=p[k+1]=p[k+2]=p[k+2]+strength*Math.max(0,p[k+2]-p[k])
+ g.putImageData(img,0,0)
+ return b
+}
+async function liveCheck(c,t,f,row,i,a){
+ if(!issues(a))return
+ const read=async(n,chars)=>{
+  const raw=patch(c,t,f,row,i+n)
+  const im=crop(raw,0,0,raw.width,Math.min(raw.height,f.gap*3.1+15))
+  let text=await recognize(im,7,chars)
+  return text.replace(/\s/g,'')
+ }
+ const rate=await read(8,'0123456789%')
+ const tax=numberVal(await read(9,digits))
+ const fresh={...a}
+ if(/^\d{1,2}%?$/.test(rate))fresh.rate=rate.replace('%','')
+ if(tax)fresh.tax=tax
+ if(issues(fresh)){
+  for(const [k,n] of [['sum',10],['net',6],['price',5],['qty',4]]){
+   const value=numberVal(await read(n,digits));if(value)fresh[k]=value
+   if(!issues(fresh))break
+  }
+ }
+ if(!issues(fresh))return Object.assign(a,fresh)
+ for(let field of ['rate','tax','net','sum','qty','price']){
+  if(fresh[field]!==a[field]&&!issues({...a,[field]:fresh[field]})){a[field]=fresh[field];break}
+ }
+}
+async function liveTotal(c,t,f,row,j,total,items){
+ let area=patch(c,t,f,row,j+10)
+ if(!items.length||items.some(x=>issues(x)))return total
+ let minimum=money(items.reduce((s,v)=>s+dec(v.sum),0))
+ if(total&&dec(total)>=minimum)return total
+ let readings=[]
+ for(let power of [4,5,3]){
+  let img=blueFilter(area,power)
+  for(let b of [img,clean(img)]){
+   let text=await recognize(b,7,digits)
+   if(!/^\d+[.,]\d\d$/.test(text))continue
+   let value=numberVal(text)
+   if(dec(value)>=minimum&&readings.includes(value)){
+    let net=numberVal(await recognize(blueFilter(patch(c,t,f,row,j+6),2),7,digits))
+    let tax=numberVal(await recognize(blueFilter(patch(c,t,f,row,j+9),2),7,digits))
+    if(net&&tax&&money(dec(net)+dec(tax))===dec(value))return value
+   }
+   readings.push(value)
+  }
+ }
+ return total
+}
+
+;const liveScanner=(()=>{
+ const cam=$('cam'),video=$('video'),stage=$('stage'),box=$('liveBox')
+ const small=document.createElement('canvas'),now=()=>performance.now()
+ let current=null,sound=true
+ const valid=s=>s===current&&cam.open&&!s.closed
+ function say(title,hint,state='look',progress=0){
+  if($('liveTitle').textContent!==title)$('liveTitle').textContent=title
+  if($('liveHint').textContent!==hint)$('liveHint').textContent=hint
+  cam.dataset.state=state;$('liveBar').style.width=Math.round(progress*100)+'%'
+  $('camPill').textContent=({look:'Автосканирование',ready:'Лист в кадре',reading:'Распознавание',done:'Лист добавлен',review:'Проверьте итоги',error:'Проверьте кадр',pause:'Пауза'})[state]
+ }
+ function count(){$('liveCount').textContent='Листов — '+pages.length+' · Строк — '+all().length}
+ function fit(){
+  if(!video.videoWidth||!stage.clientWidth)return
+  let k=Math.min(stage.clientWidth/video.videoWidth,stage.clientHeight/video.videoHeight)
+  box.style.width=Math.floor(video.videoWidth*k)+'px';box.style.height=Math.floor(video.videoHeight*k)+'px'
+ }
+ function bounds(rect){
+  let r=rect||{x:.045,y:.06,w:.91,h:.88}
+  $('sheetEdge').style.inset=[r.y,1-r.x-r.w,1-r.y-r.h,r.x].map(v=>Math.max(1.3,100*v).toFixed(1)+'%').join(' ')
+ }
+ function controls(s){
+  const disabled=!valid(s)||!s.active||s.reading
+  $('pauseLive').disabled=disabled
+  $('pauseLive').textContent=s.paused?'Продолжить':'Пауза'
+  $('snap').disabled=disabled||s.paused
+  $('cancel').textContent=s.reading?'Завершить':'Готово'
+ }
+ function stop(s){
+  clearTimeout(s.timer);clearTimeout(s.mark);clearTimeout(s.wait)
+  s.feed?.getTracks().forEach(t=>t.stop())
+  if(video.srcObject===s.feed){video.pause();video.srcObject=null}
+  s.feed=null;s.active=false
+ }
+ function finish(s){
+  if(current!==s)return
+  current=null;document.body.classList.remove('streaming');small.width=1;small.height=1
+  lock(false);render()
+  const n=pages.length-s.initial
+  if(n>0)setMsg('Добавлено листов — '+n+'. Сверьте строки, реквизиты и итог с оригиналом.'+(s.notice?' '+s.notice:''),!!s.notice)
+  else if(s.notice)setMsg(s.notice,true)
+ }
+ function close(){
+  let s=current;if(!s||s.closed)return
+  s.closed=true;stop(s)
+  if(cam.open)cam.close()
+  if(s.reading)setMsg('Завершаю распознавание последнего листа…')
+  else finish(s)
+ }
+ function error(s,title,hint){
+  if(!valid(s))return
+  stop(s);s.notice=hint;controls(s)
+  $('nativeShot').hidden=false;$('torch').hidden=true
+  $('pauseLive').hidden=true;$('snap').hidden=true
+  say(title,hint,'error')
+ }
+ function schedule(s,delay=160){
+  clearTimeout(s.timer)
+  if(valid(s)&&s.active&&!s.paused&&!s.reading)s.timer=setTimeout(()=>tick(s),delay)
+ }
+ function tick(s){
+  if(!valid(s)||s.paused||s.reading||!s.active)return
+  if(!video.videoWidth||video.readyState<2||video.paused){
+   if(now()-s.lastVideo>5000)return error(s,'Камера остановлена','Откройте сканер снова или выберите готовое фото.')
+   schedule(s);return
+  }
+  try{
+   s.lastVideo=now();fit()
+   let sample=inspectFrame(video,small),delta=motionBetween(sample,s.last),drift=motionBetween(sample,s.first)
+   s.last=sample;bounds(sample.good?sample.rect:null)
+   if(s.hold){
+    const different=signatureDistance(sample.signature,s.hold.signature)
+    if(!sample.good||delta>.10||different>.055)s.moved=true
+    if(!sample.good)s.lost++
+    else s.lost=0
+    if(s.lost>=2)s.away=true
+    if(sample.good&&now()>s.unlock&&((s.moved&&different>.009)||s.away&&different>.0003||different>.02)){
+     s.hold=null;s.first=null;s.stable=0;s.retry=0
+    }else{
+     if(now()>s.unlock&&!s.blocked)say('Переверните страницу','Новый лист считаю автоматически. Если это последний, нажмите «Готово».',s.warning?'review':'done',1)
+     schedule(s,205);return
+    }
+   }
+   if(!sample.good){
+    s.first=null;s.stable=0
+    say('Наведите на весь лист',sample.clue);schedule(s);return
+   }
+   if(!s.first||delta>.068||drift>.10||sample.w!==s.first.w){
+    s.first=sample;s.stable=now();s.samples=1
+    say('Держите телефон ровно','Выровняйте таблицу по краям кадра.','ready',.08)
+   }else{
+    s.samples++
+    let progress=Math.min(1,(now()-s.stable)/950)
+    say('Не двигайте телефон','Лист будет считан автоматически.','ready',progress)
+    if(progress>=1&&s.samples>=5){capture(s,false);return}
+   }
+   schedule(s)
+  }catch(e){console.warn(e);error(s,'Нет видеокадра','Проверьте доступ к камере или выберите фото.')}
+ }
+ function waitFlip(s,sample,blocked=false){
+  s.hold=sample;s.moved=false;s.away=false;s.lost=0;s.first=null;s.stable=0;s.blocked=blocked
+  s.unlock=now()+(blocked?850:1650);s.last=sample
+ }
+ function flag(s,title,hint){
+  s.notice=hint
+  if(valid(s))say(title,hint,'error')
+ }
+ async function capture(s,manual){
+  if(!valid(s)||s.reading||s.paused||!s.active||!video.videoWidth)return
+  clearTimeout(s.timer);s.reading=true;controls(s)
+  let original,c
+  const report=t=>{
+   if(valid(s))say(t,'Дождитесь сигнала перед сменой листа.','reading')
+   else setMsg(t+'…')
+  }
+  try{
+   let sample=inspectFrame(video,small)
+   original=crop(video,0,0,video.videoWidth,video.videoHeight,Math.min(1,3700/Math.max(video.videoWidth,video.videoHeight)))
+   waitFlip(s,sample,true)
+   report('Проверяю границы таблицы')
+   await new Promise(resolve=>setTimeout(resolve,35))
+   let grid=frameGrid(original,sample.rect,pages.length>0)
+   c=grid?.c||original
+   if(!grid&&!manual){
+    s.retry=(s.retry||0)+1
+    if(s.retry===1){s.hold=null;s.first=null;s.stable=0}
+    flag(s,'Таблица не найдена','Приблизьте лист, держите телефон параллельно бумаге или нажмите «Считать вручную».')
+    return
+   }
+   s.retry=0;report('Читаю QR и реквизиты')
+   let q=await qr(c).catch(()=>null)
+   if(q&&((inputs.num.value.trim()&&inputs.num.value.trim()!==q.num)||(inputs.date.value.trim()&&inputs.date.value.trim()!==q.date))){
+    flag(s,'Другой УПД','Номер или дата отличаются. Завершите текущий документ и откройте новый.');return
+   }
+   if(q?.only&&!grid){
+    fill(q);qrDoc=q;changed()
+    flag(s,'QR прочитан','Получены номер и дата. Теперь покажите лист целиком.');return
+   }
+   let result=await scanPage(c,report,!values().inn||!values().binn,[],pages.length>0,grid)
+   let usable=result.items.some(a=>a.name?.trim().length>1&&(a.qty||a.price||a.net||a.sum))
+   if(!usable&&!manual){
+    flag(s,'Не удалось прочитать товары','Поднесите телефон ближе и выровняйте лист. Для ручной проверки нажмите «Считать вручную».');return
+   }
+   const repeat=pages.findIndex(p=>sameSheet(result,p))
+   if(repeat>=0&&(!manual||!valid(s)||!confirm('Товары совпадают с листом '+(repeat+1)+'. Добавить ещё один такой лист?'))){
+    flag(s,'Лист уже считан','Повтор пропущен. Переверните страницу или нажмите «Готово».');return
+   }
+   let file=await jpeg(c)
+   let key=crypto.subtle?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer()))).join('.'):'live-'+Date.now()
+   if(!manual&&pages.some(p=>p.key===key)){flag(s,'Повтор пропущен','Покажите следующий лист.');return}
+   let p={...result,file,url:URL.createObjectURL(file),key,printedRows:rowIdentity(result.items),source:'Камера · '+c.width+' × '+c.height}
+   if(q){fill(q);qrDoc=q}
+   fill(result.info);saveDetected(p);index=pages.push(p)-1;lastTotal();render();changed();count()
+   const balance=liveBalance()
+   $('liveSum').textContent=balance.text;$('liveSum').classList.toggle('warnSum',balance.warning)
+   s.warning=balance.warning
+   const bad=result.items.filter(a=>issues(a)).length
+   s.notice=!usable?'Проверьте таблицу и добавьте товары вручную.':bad?'Есть строки для проверки.':balance.warning?'Проверьте итоги после сканирования.':''
+   waitFlip(s,sample)
+   if(valid(s)){
+    say('Лист '+pages.length+' добавлен', (usable?'Строк — '+p.items.length+'. ':'')+(s.notice||'Можно перевернуть страницу.'),!usable?'error':s.warning?'review':'done',1)
+    if(usable){
+     $('scanMark').hidden=false
+     clearTimeout(s.mark);s.mark=setTimeout(()=>$('scanMark').hidden=true,780)
+     if(sound){prepareScanAudio();playScanAudio(scanAudio.success,false)}
+    }
+   }
+  }catch(e){
+   console.warn(e)
+   flag(s,'Ошибка распознавания','Проверьте освещение, попробуйте ещё раз или загрузите фото.')
+  }finally{
+   for(let a of [original,c])if(a){a.width=1;a.height=1}
+   s.reading=false
+   if(s.closed)finish(s)
+   else if(valid(s)){controls(s);schedule(s)}
+  }
+ }
+ async function open(){
+  if(busy||current)return
+  const s=current={initial:pages.length,active:false,closed:false,paused:false,reading:false}
+  if(sound)prepareScanAudio()
+  lock(true);count();bounds();controls(s);$('liveSum').textContent=''
+  $('scanMark').hidden=true;$('nativeShot').hidden=true;$('torch').hidden=true;$('torch').setAttribute('aria-pressed','false')
+  $('pauseLive').hidden=false;$('snap').hidden=false
+  say('Запускаю камеру…','Разрешите доступ к задней камере.')
+  document.body.classList.add('streaming');cam.showModal()
+  if(!navigator.mediaDevices?.getUserMedia)return error(s,'Камера недоступна','Откройте сайт в Safari по HTTPS или загрузите фото.')
+  try{
+   let feed
+   try{feed=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2880},aspectRatio:{ideal:4/3},frameRate:{ideal:24}}})}
+   catch(e){if(!valid(s)||!['OverconstrainedError','TypeError'].includes(e.name))throw e;feed=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'environment'}})}
+   if(!valid(s)){feed.getTracks().forEach(t=>t.stop());return}
+   s.feed=feed
+   const track=feed.getVideoTracks()[0]
+   track.onended=()=>{if(valid(s)&&s.feed===feed)error(s,'Камера отключена','Откройте сканер снова.')}
+   video.muted=true;video.playsInline=true;video.srcObject=feed
+   s.wait=setTimeout(()=>{if(valid(s)&&!s.active)error(s,'Видео не запустилось','Проверьте разрешение камеры в Safari и откройте сканер снова.')},10000)
+   await video.play()
+   if(!valid(s)||s.feed!==feed)return
+   clearTimeout(s.wait);fit();s.active=true;s.lastVideo=now()
+   let caps={}
+   try{caps=track.getCapabilities?.()||{}}catch{}
+   $('torch').hidden=!caps.torch
+   if(caps.focusMode?.includes('continuous'))track.applyConstraints({advanced:[{focusMode:'continuous'}]}).catch(()=>{})
+   controls(s);say('Наведите на весь лист','Для широкого УПД держите телефон горизонтально.')
+   schedule(s,350)
+  }catch(e){error(s,'Камера недоступна',e.name==='NotAllowedError'?'Разрешите доступ к камере в настройках Safari или выберите фото.':'Проверьте, свободна ли камера, или загрузите фото.')}
+ }
+ $('camera').onclick=open
+ $('cancel').onclick=close
+ cam.oncancel=e=>{e.preventDefault();close()}
+ cam.onclose=()=>{if(!cam.open)close()}
+ $('snap').onclick=()=>{if(current)capture(current,true)}
+ $('nativeShot').onclick=()=>{close();$('capture').click()}
+ $('beep').onclick=()=>{
+  sound=!sound;$('beep').setAttribute('aria-pressed',String(sound))
+  if(sound){prepareScanAudio();playScanAudio(scanAudio.success,false)}
+ }
+ $('pauseLive').onclick=()=>{
+  const s=current;if(!s||s.reading)return
+  s.paused=!s.paused;s.first=null;controls(s)
+  if(s.paused){clearTimeout(s.timer);say('Сканирование приостановлено','Камера включена. Листы не добавляются.','pause')}
+  else{s.hold=null;s.lastVideo=now();schedule(s,0)}
+ }
+ $('torch').onclick=async()=>{
+  const s=current,track=s?.feed?.getVideoTracks()[0],b=$('torch')
+  if(!track)return
+  const active=b.getAttribute('aria-pressed')!=='true'
+  b.disabled=true
+  try{await track.applyConstraints({advanced:[{torch:active}]});if(valid(s))b.setAttribute('aria-pressed',String(active))}
+  catch{if(valid(s))b.hidden=true}
+  finally{b.disabled=false}
+ }
+ video.addEventListener('resize',fit)
+ window.addEventListener('resize',fit)
+ window.addEventListener('pagehide',close)
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)close()})
+ return {close}
+})()
 
 ;render();catalog.start()
